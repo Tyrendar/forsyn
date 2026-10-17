@@ -26,6 +26,11 @@ class Settings(BaseSettings):
     api_port: int = Field(8000, alias="FORSYN_API_PORT")
     cors_origins: list[str] = Field(["http://localhost:5173"], alias="FORSYN_CORS_ORIGINS")
 
+    # Market data. Enabled crypto venues (codes from app.marketdata.registry.VENUES).
+    crypto_venues: list[str] = Field(["kucoin", "kucoin-futures"], alias="FORSYN_CRYPTO_VENUES")
+    # Optional outbound proxy for market-data requests: http://host:port or socks5://host:port.
+    marketdata_proxy: SecretStr | None = Field(None, alias="FORSYN_MARKETDATA_PROXY")
+
 
 @lru_cache
 def get_settings() -> Settings:

@@ -50,7 +50,17 @@ Secrets stay in the backend: the browser talks only to the backend through the `
 | `DATABASE_URL` | SQLAlchemy URL used by the API and Alembic |
 | `FORSYN_ENV`, `FORSYN_LOG_LEVEL`, `FORSYN_LOG_JSON` | runtime mode and logging |
 | `FORSYN_API_HOST`, `FORSYN_API_PORT`, `FORSYN_CORS_ORIGINS` | API binding (keep loopback) |
+| `FORSYN_CRYPTO_VENUES` | enabled crypto venues (JSON list) |
+| `FORSYN_MARKETDATA_PROXY` | optional http/socks5 proxy for exchange requests |
 | `TEST_DATABASE_URL` | optional Postgres for tests |
+| `FORSYN_LIVE_TESTS` | `1` runs tests that hit real exchange APIs |
+
+## Market data (crypto)
+
+Open **Data sources** in the UI: check a venue's reachability from your network, then sync
+its instrument list. On an instrument page, **Fetch latest** downloads closed 1h/4h/1d bars
+(about 1000 bars the first time, then only new bars). Data comes from public, keyless exchange
+endpoints via [CCXT](https://github.com/ccxt/ccxt). Each exchange's terms of use apply.
 
 ## Data integrity rules
 

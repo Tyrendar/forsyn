@@ -1,12 +1,20 @@
+import { lazy, Suspense } from "react";
 import { NavLink, Outlet, Route, Routes } from "react-router";
 import { HealthIndicator } from "@/components/HealthIndicator";
 import { cn } from "@/lib/utils";
 import { DashboardPage } from "@/pages/DashboardPage";
 import { InstrumentsPage } from "@/pages/InstrumentsPage";
+import { SourcesPage } from "@/pages/SourcesPage";
+
+// Code-split: the charting library is only downloaded when a chart page is opened.
+const InstrumentDetailPage = lazy(() =>
+  import("@/pages/InstrumentDetailPage").then((m) => ({ default: m.InstrumentDetailPage })),
+);
 
 const NAV = [
   { to: "/", label: "Dashboard" },
   { to: "/instruments", label: "Instruments" },
+  { to: "/sources", label: "Data sources" },
 ];
 
 function Layout() {
@@ -20,7 +28,7 @@ function Layout() {
               <NavLink
                 key={n.to}
                 to={n.to}
-                end
+                end={n.to === "/"}
                 className={({ isActive }) =>
                   cn(
                     "rounded-md px-3 py-1.5 text-muted-foreground hover:bg-muted",
@@ -36,7 +44,9 @@ function Layout() {
         <HealthIndicator />
       </header>
       <main className="mx-auto max-w-6xl p-4">
-        <Outlet />
+        <Suspense fallback={<p className="text-sm text-muted-foreground">Loading…</p>}>
+          <Outlet />
+        </Suspense>
       </main>
     </div>
   );
@@ -48,6 +58,8 @@ export function App() {
       <Route element={<Layout />}>
         <Route index element={<DashboardPage />} />
         <Route path="instruments" element={<InstrumentsPage />} />
+        <Route path="instruments/:id" element={<InstrumentDetailPage />} />
+        <Route path="sources" element={<SourcesPage />} />
         <Route path="*" element={<p className="text-sm">Page not found.</p>} />
       </Route>
     </Routes>

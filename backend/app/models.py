@@ -1,8 +1,20 @@
-"""Core domain models: venues and instruments."""
+"""Domain models: venues, instruments, market bars and fetch history."""
 
+from datetime import datetime
 from enum import StrEnum
 
-from sqlalchemy import Boolean, Enum, ForeignKey, String, UniqueConstraint, true
+from sqlalchemy import (
+    Boolean,
+    DateTime,
+    Double,
+    Enum,
+    ForeignKey,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+    true,
+)
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db import Base, TimestampMixin
@@ -70,3 +82,46 @@ class Instrument(TimestampMixin, Base):
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true())
 
     venue: Mapped[Venue] = relationship(back_populates="instruments")
+
+
+class Bar(Base):
+    """A closed OHLCV bar. Still-forming candles are never stored.
+
+    `ts` is the UTC open time. `volume` is NULL when the source provides none.
+    """
+
+    __tablename__ = "bars"
+
+    instrument_id: Mapped[int] = mapped_column(
+        ForeignKey("instruments.id", ondelete="CASCADE"), primary_key=True
+    )
+    timeframe: Mapped[str] = mapped_column(String(8), primary_key=True)
+    ts: Mapped[datetime] = mapped_column(DateTime(timezone=True), primary_key=True)
+    open: Mapped[float] = mapped_column(Double)
+    high: Mapped[float] = mapped_column(Double)
+    low: Mapped[float] = mapped_column(Double)
+    close: Mapped[float] = mapped_column(Double)
+    volume: Mapped[float | None] = mapped_column(Double)
+    source: Mapped[str] = mapped_column(String(32))  # venue/provider code that served it
+    retrieved_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class DataFetch(Base):
+    """One attempt to fetch bars from a provider, kept for auditing and freshness reporting."""
+
+    __tablename__ = "data_fetches"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    instrument_id: Mapped[int] = mapped_column(
+        ForeignKey("instruments.id", ondelete="CASCADE"), index=True
+    )
+    timeframe: Mapped[str] = mapped_column(String(8))
+    source: Mapped[str] = mapped_column(String(32))
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    status: Mapped[str] = mapped_column(String(16))  # ok | partial | error
+    received: Mapped[int] = mapped_column(Integer, default=0)
+    stored: Mapped[int] = mapped_column(Integer, default=0)
+    incomplete_dropped: Mapped[int] = mapped_column(Integer, default=0)
+    invalid_rejected: Mapped[int] = mapped_column(Integer, default=0)
+    error: Mapped[str | None] = mapped_column(Text)

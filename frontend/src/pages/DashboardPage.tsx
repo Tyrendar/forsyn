@@ -31,8 +31,8 @@ export function DashboardPage() {
         <Card>
           <CardTitle>Market data</CardTitle>
           <p className="text-sm text-muted-foreground">
-            No data providers connected yet. Watchlists, prices and analysis appear here once
-            market-data adapters are added.
+            Crypto venues are configured on the Data sources page. Watchlists and analysis will
+            appear here in later milestones.
           </p>
         </Card>
       </div>

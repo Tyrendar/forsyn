@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { useDeferredValue, useState } from "react";
+import { Link } from "react-router";
 import { Card } from "@/components/ui/card";
 import { Input, Select } from "@/components/ui/input";
 import { type AssetClass, api } from "@/lib/api";
@@ -51,7 +52,7 @@ export function InstrumentsPage() {
           <p className="p-4 text-sm text-muted-foreground">
             {query || assetClass
               ? "No instruments match this search."
-              : "No instruments yet. They are added when market-data adapters are connected."}
+              : "No instruments yet. Sync a venue on the Data sources page to add them."}
           </p>
         ) : (
           <table className="w-full text-sm">
@@ -68,7 +69,9 @@ export function InstrumentsPage() {
               {data.items.map((i) => (
                 <tr key={i.id} className="border-b last:border-0">
                   <td className="px-4 py-2 font-medium">
-                    <bdi>{i.symbol}</bdi>
+                    <Link to={`/instruments/${i.id}`} className="hover:underline">
+                      <bdi>{i.symbol}</bdi>
+                    </Link>
                   </td>
                   <td className="px-4 py-2">
                     {i.name}
