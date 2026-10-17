@@ -1,6 +1,6 @@
 # Project status
 
-_Last updated: 2026-10-17 · Current milestone: **7 — LLM infrastructure (complete, verified live with Z.ai; not yet committed)**_
+_Last updated: 2026-10-17 · Current milestone: **8 — Specialist agents (complete, not yet committed)**_
 
 ## Confirmed requirements (from discovery, 2026-10-17)
 
@@ -25,8 +25,8 @@ _Last updated: 2026-10-17 · Current milestone: **7 — LLM infrastructure (comp
 | 5 | Technical analysis | ✅ done |
 | 6 | Quant engine and backtesting | ✅ done |
 | 7 | LLM infrastructure | ✅ done |
-| 8 | Specialist agents | next |
-| 9 | Investment board | — |
+| 8 | Specialist agents | ✅ done |
+| 9 | Investment board | next |
 | 10 | Trade planning and risk gate | — |
 | 11 | Paper trading and monitoring | — |
 | 12 | Hardening | — |
@@ -518,11 +518,89 @@ confirmation, real rate-limit headers, and Gemini's location restriction. Add `M
 - No response caching yet (planned with the agents in M8, keyed on inputs and data timestamps).
 - Workers are in-process threads (single-user deployment); no external queue.
 
+## Milestone 8: Specialist agents
+
+**Built**
+- `app/agents/evidence.py`: deterministic evidence packs with stable ids. Agents interpret this
+  evidence; they never compute it.
+  - **Technical (T\*)**, per stored timeframe: close, trend and momentum states, SMAs, MACD,
+    ATR and volatility, nearest support/resistance, breakouts, relative strength, relative
+    volume and liquidity. It also says explicitly when there's no resistance or support on one
+    side, and gives ATR reference levels (close ±1/2/3 ATR).
+  - **Quantitative (Q\*):** buy-and-hold return, Sharpe with CI, drawdown, VaR/ES,
+    distribution, regime results, and three strategy backtests with walk-forward OOS vs IS.
+  - **Fundamental (F\*):** identity, corporate actions, Codal filings, the IRR return vs the
+    free-market USD/IRR rate (i.e. USD terms), and an explicit missing-data list per asset
+    class.
+- `app/agents/schemas.py`: Pydantic reports per role (bias, confidence, horizon, summary, cited
+  key points and risks, invalidation, missing info, assumptions, plus entries/stops/targets,
+  statistics/robustness/limitations, thesis/catalysts). Deterministic guards:
+  - citations must exist (the pack's `notes`/`missing` may also be cited);
+  - **every number in a claim must appear in the pack**;
+  - "insufficient_evidence" requires confidence <= 0.4;
+  - the trend map only uses timeframes that have evidence;
+  - levels must be plausible, stops and targets need prices, targets must lie in the bias
+    direction, and stops sit beyond the entry they protect.
+- `app/agents/runner.py`: role prompts plus common rules (evidence only, cite ids, no invented
+  numbers, independence, uncertainty, no return promises). Gateway `structured(check=...)` turns
+  guard failures into a repair round, then failover. Input-hash caching (7 days) covers
+  evidence, prompt version and schema. Failed reports store the actual rejection reasons.
+- `analysis` workflow: a deterministic `evidence` task, then three independent agent tasks.
+  The idempotency key is instrument + latest bar + prompt version; `force` re-runs. Migration
+  `0007` adds `analyst_reports`, which stores the exact evidence, report, model and prompt
+  version.
+- Gateway: per-model extra request options (Z.ai GLM Flash with thinking **disabled**: measured
+  2.6x faster and 6x fewer tokens), per-provider timeouts (Z.ai 180 s), per-call deadlines
+  (agents 900 s), timeouts retried at most once.
+- Engine: `submit` marks a run pending before returning (fixes pollers stopping on a stale
+  "incomplete").
+- API: `POST /api/instruments/{id}/agents/run`, `GET /api/agent-runs/{id}`,
+  `GET /api/instruments/{id}/agent-runs`. UI: **AI analysts** panel (conclusions first,
+  hoverable evidence chips, role sections, the evidence each analyst saw, model used,
+  incomplete state with resume).
+
+**Tests (executed 2026-10-17)**
+- Backend: 158 passed, 5 skipped (live) on **SQLite and PostgreSQL**. The agent tests cover
+  fabricated citations, invented numbers, invented timeframes, implausible or wrong-side
+  levels, insufficient-evidence confidence, an end-to-end workflow with a repair round,
+  **independence** (each request carries one role and one evidence family), cache reuse with
+  zero LLM calls, LLM outage leading to incomplete with evidence kept, stored rejection
+  reasons, and regressions for false rejections seen live.
+- Frontend: 26 passed; `tsc` clean; build OK.
+
+**Live runs on Foolad with the user's Z.ai key (free GLM Flash models), and what they taught**
+1. Run 3 (v1): every analyst timed out at 90 s (reasoning models on large prompts), so the run
+   was marked incomplete. Fixed with thinking disabled, longer timeouts and a single timeout
+   retry. **Resume** then completed the same run without re-running the evidence step.
+2. Run 3 content review: the technical analyst confused the bar count (4,244) with the price
+   (4,540) and placed "bullish" targets below the price. That led to the grounded-number and
+   direction guards.
+3. Run 4/5 (v2/v3): the technical analyst was rejected because the evidence had **no**
+   resistance above the price (the stock is at its highs), so no valid target existed. Fixed in
+   the *evidence*: an explicit "no resistance above" item plus ATR reference levels.
+   The remaining rejections were validator false positives (multi-entry stops, citing notes,
+   numbers from notes), all fixed and covered by regression tests.
+4. Run 6 (v4): **all three completed** in about 7 min. The technical report used ATR targets
+   above the price (4663/4786/4909) and noted the missing resistance. The quant report quoted
+   OOS Sharpes correctly. The fundamental report found the stock **lost about 11% in USD terms**
+   over the past year despite +118% in rials. It also showed an invented 1w/1m trend, which
+   added the timeframe guard (v5).
+5. Final run (v5): **all three completed and passed every guard.** Technical: bullish 0.85, trend map limited to the real 1d timeframe, targets at ATR levels above the price. Quant: neutral 0.5, flags the 72% max drawdown and small backtest samples. Fundamental: neutral 0.4, built from capital changes and filings, with financial data listed as missing.
+
+**Limitations**
+- Free GLM Flash models are slow (about 2–7 min per analysis) and sometimes overloaded (429
+  code 1305); runs can end incomplete and need a resume. More providers (Mistral, or
+  Gemini/Groq with VPN) would add depth.
+- Guards check grounding and consistency, not judgement. A report can still weigh evidence
+  poorly. Example: one stop equal to one of its entry candidates (valid only for the other
+  entry). The M10 deterministic trade planner and risk gate own trade levels.
+- The fundamental analyst has little to work with (no financial statements, valuation, news or
+  macro feeds yet). It correctly reports this as missing data.
+- Analysts run sequentially within a run (independent information, not parallel threads).
+
 ## Next step
 
-1. Optional: add more keys (e.g. Mistral; Gemini or Groq for use with VPN) for stronger models
-   and more fallback depth.
-2. Milestone 8: specialist agents (fundamental, technical, quantitative). Each gets
-   deterministic evidence packs from M3–M6, independent runs, Pydantic-validated reports with
-   evidence references, confidence, assumptions and missing data, persisted per analysis run,
-   and cached on identical inputs.
+Milestone 9: investment board. Bullish and bearish cases built from the analyst reports (with
+their evidence references), contradiction and weak-assumption detection, a bounded clarification
+and rebuttal round, and a final synthesis that preserves unresolved disagreement and never
+treats model agreement as proof.

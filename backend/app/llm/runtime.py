@@ -4,6 +4,7 @@ from functools import lru_cache
 
 from sqlalchemy.orm import sessionmaker
 
+from app.agents import runner  # noqa: F401  (registers the analysis workflow)
 from app.config import get_settings
 from app.db import get_engine
 from app.llm.gateway import Gateway

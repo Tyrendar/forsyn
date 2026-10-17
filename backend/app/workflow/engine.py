@@ -89,11 +89,17 @@ class Engine:
         self._lock = threading.Lock()
 
     def submit(self, run_id: int) -> bool:
-        """Queue a run unless it is already executing (duplicate-execution guard)."""
+        """Queue a run unless it is already executing (duplicate-execution guard). The run is
+        marked pending before this returns, so pollers never see a stale terminal status."""
         with self._lock:
             if run_id in self._active:
                 return False
             self._active.add(run_id)
+        with self.sf() as db:
+            run = db.get(WorkflowRun, run_id)
+            if run.status != "running":
+                run.status = "pending"
+                db.commit()
         self.pool.submit(self._guarded, run_id)
         return True
 

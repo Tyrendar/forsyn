@@ -371,6 +371,57 @@ export interface WorkflowRunOut {
            error: string | null; output: Record<string, unknown> | null }[];
 }
 
+export interface CitedOut {
+  text: string;
+  evidence: string[];
+}
+
+export interface LevelOut {
+  price: number | null;
+  description: string;
+  evidence: string[];
+}
+
+export interface AgentReportBody {
+  bias: "bullish" | "bearish" | "neutral" | "insufficient_evidence";
+  confidence: number;
+  horizon: string;
+  summary: string;
+  key_points: CitedOut[];
+  risks: CitedOut[];
+  invalidation_conditions: string[];
+  missing_information: string[];
+  assumptions: string[];
+  trend_by_timeframe?: Record<string, string>;
+  entry_candidates?: LevelOut[];
+  stop_candidates?: LevelOut[];
+  targets?: LevelOut[];
+  liquidity_concerns?: string[];
+  statistical_evidence?: CitedOut[];
+  probability_statements?: CitedOut[];
+  robustness?: string;
+  model_limitations?: string[];
+  thesis?: string;
+  catalysts?: CitedOut[];
+}
+
+export interface AgentReportRow {
+  id: number;
+  agent: "technical" | "quantitative" | "fundamental";
+  status: "ok" | "failed";
+  report: AgentReportBody | null;
+  provider: string | null;
+  model: string | null;
+  cached_from: number | null;
+  error: string | null;
+  evidence?: { items: { id: string; statement: string; source: string; as_of: string | null }[];
+               missing: string[]; notes: string[] };
+}
+
+export interface AgentRun extends WorkflowRunOut {
+  reports: AgentReportRow[];
+}
+
 export class ApiError extends Error {
   constructor(
     public status: number,
@@ -474,6 +525,10 @@ export const api = {
   runSelftest: () => request<WorkflowRunOut>("POST", "/workflows/selftest"),
   workflow: (id: number) => get<WorkflowRunOut>(`/workflows/${id}`),
   resumeWorkflow: (id: number) => request<WorkflowRunOut>("POST", `/workflows/${id}/resume`),
+  runAgents: (id: number, force = false) =>
+    request<WorkflowRunOut>("POST", `/instruments/${id}/agents/run`, { force: force ? "true" : undefined }),
+  agentRun: (runId: number) => get<AgentRun>(`/agent-runs/${runId}`),
+  agentRuns: (id: number) => get<WorkflowRunOut[]>(`/instruments/${id}/agent-runs`, { limit: "1" }),
   checkCodal: () => request<VenueCheck>("POST", "/disclosures/check"),
   disclosures: (id: number) =>
     get<{ items: Disclosure[]; source: string; note: string }>(`/instruments/${id}/disclosures`),

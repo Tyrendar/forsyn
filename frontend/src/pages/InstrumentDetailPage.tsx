@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 import { Link, useParams } from "react-router";
+import { AnalystsPanel } from "@/components/AnalystsPanel";
 import { DisclosuresPanel } from "@/components/DisclosuresPanel";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { type ChartLevel, type ChartMarker, type Overlay, PriceChart } from "@/components/PriceChart";
@@ -367,6 +368,11 @@ export function InstrumentDetailPage() {
         </ErrorBoundary>
       )}
 
+      {hasBars && (
+        <ErrorBoundary label="AI analysts">
+          <AnalystsPanel id={id} />
+        </ErrorBoundary>
+      )}
       {quant.data && (
         <ErrorBoundary key={`q-${tf}`} label="Risk statistics">
           <QuantPanel q={quant.data} />

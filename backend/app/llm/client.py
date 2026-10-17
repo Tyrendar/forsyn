@@ -96,7 +96,7 @@ class OpenAICompatClient:
         self.base = provider.base_url.replace("{account_id}", account_id or "")
         self.account_id = account_id
         self.http = session or requests.Session()
-        self.timeout = timeout
+        self.timeout = max(timeout, provider.timeout_s)
 
     def _headers(self) -> dict:
         h = {"Content-Type": "application/json", "User-Agent": "Forsyn research app"}
@@ -128,6 +128,7 @@ class OpenAICompatClient:
         max_tokens: int = 2048,
         temperature: float = 0.2,
         json_mode: bool = False,
+        extra: dict | None = None,
     ) -> ChatResult:
         body: dict[str, Any] = {
             "model": model,
@@ -137,6 +138,7 @@ class OpenAICompatClient:
         }
         if json_mode:
             body["response_format"] = {"type": "json_object"}
+        body.update(extra or {})
         t0 = time.perf_counter()
         r = self._request("POST", f"{self.base}/chat/completions", json=body)
         ms = int((time.perf_counter() - t0) * 1000)

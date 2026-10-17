@@ -1,0 +1,206 @@
+"""Specialist agents: independent interpretation of deterministic evidence, via the LLM gateway.
+
+Each agent sees ONLY its own evidence pack (never another agent's view). Outputs are
+schema-validated and every cited evidence id must exist in the pack. Identical inputs (same
+evidence, prompt version and schema) reuse the stored report instead of calling a model again.
+"""
+
+import hashlib
+import json
+from datetime import UTC, datetime, timedelta
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session, joinedload
+
+from app.agents.evidence import BUILDERS, Evidence, EvidencePack
+from app.agents.schemas import SCHEMAS, check_report
+from app.models import AnalystReport, Instrument, WorkflowRun
+from app.workflow.engine import Ctx, register
+
+PROMPT_VERSION = "agents-v5"
+CACHE_DAYS = 7
+
+COMMON_RULES = """Rules:
+1. Use ONLY the evidence pack below. Cite evidence ids (e.g. "T3") for every key point, risk,
+   level, statistic and catalyst. Never cite an id that is not in the pack.
+2. Do not invent numbers, dates, events or sources. Quote values exactly as given.
+3. If the evidence is thin, contradictory or missing, say so: use bias "insufficient_evidence"
+   (confidence <= 0.4) or "neutral", and list what is missing.
+4. Describe uncertainty honestly. No promises or predictions of returns.
+5. The default horizon is swing trading (days to weeks) unless the evidence points elsewhere.
+6. You are one of several independent analysts; you do not see the others' views. Form your
+   own judgement from your evidence only.
+7. Write in English; keep instrument names exactly as given (Persian names may appear).
+8. The "notes" describe data caveats; take them into account."""
+
+ROLES = {
+    "technical": """You are the TECHNICAL ANALYST. Interpret trend, momentum, volatility, support/
+resistance and breakouts across the available timeframes. Propose entry triggers or zones, stop-
+loss candidates (where the setup is invalidated) and targets ONLY from levels, ATR and closes in
+the evidence. Every entry, stop and target must carry a price that appears in the evidence (a
+support/resistance level or an ATR reference level). Targets must lie in the direction of your
+bias and stops on the other side; if no evidence-based level fits, leave that list empty. Flag
+liquidity concerns. It is fine to propose no entry if the setup is unclear.""",
+    "quantitative": """You are the QUANTITATIVE ANALYST. Interpret return/risk statistics, tail
+risk, regime results and backtests. Emphasise sample size, out-of-sample vs in-sample results,
+costs and drawdowns. State a probability only if it follows directly from the evidence (e.g. a
+historical win rate with its trade count). Name the model limitations and what would invalidate
+any edge.""",
+    "fundamental": """You are the FUNDAMENTAL ANALYST. Assess the fundamental and macro evidence
+available for this instrument (corporate actions, official filings, returns in real/USD terms).
+Be explicit about missing financial data; do not fill gaps from general knowledge about the
+company. Catalysts must come from the evidence (e.g. a filing). Give a thesis only as strong as the
+evidence allows.""",
+}
+
+
+def input_hash(agent: str, pack: EvidencePack) -> str:
+    schema = json.dumps(SCHEMAS[agent].model_json_schema(), sort_keys=True)
+    raw = f"{agent}|{PROMPT_VERSION}|{hashlib.sha256(schema.encode()).hexdigest()}|{pack.digest()}"
+    return hashlib.sha256(raw.encode()).hexdigest()
+
+
+def messages(agent: str, pack: EvidencePack) -> list[dict]:
+    body = {
+        "instrument": pack.instrument,
+        "evidence": [
+            {"id": e.id, "fact": e.statement, "source": e.source, "as_of": e.as_of}
+            for e in pack.items
+        ],
+        "missing": pack.missing,
+        "notes": pack.notes,
+    }
+    return [
+        {"role": "system", "content": f"{ROLES[agent]}\n\n{COMMON_RULES}"},
+        {
+            "role": "user",
+            "content": "EVIDENCE PACK (JSON):\n" + json.dumps(body, ensure_ascii=False),
+        },
+    ]
+
+
+def run_agent(ctx: Ctx, agent: str) -> dict:
+    pack_dict = ctx.deps["evidence"][agent]
+    pack = EvidencePack(**{**pack_dict, "items": []})
+    pack.items = [Evidence(**e) for e in pack_dict["items"]]
+    h = input_hash(agent, pack)
+    inst_id = ctx.input["instrument_id"]
+    with ctx.session_factory() as db:
+        cached = db.scalar(
+            select(AnalystReport)
+            .where(
+                AnalystReport.input_hash == h,
+                AnalystReport.status == "ok",
+                AnalystReport.created_at >= datetime.now(UTC) - timedelta(days=CACHE_DAYS),
+            )
+            .order_by(AnalystReport.id.desc())
+            .limit(1)
+        )
+        if cached:
+            row = AnalystReport(
+                run_id=ctx.run_id,
+                instrument_id=inst_id,
+                agent=agent,
+                status="ok",
+                input_hash=h,
+                prompt_version=PROMPT_VERSION,
+                evidence=pack_dict,
+                report=cached.report,
+                provider=cached.provider,
+                model=cached.model,
+                cached_from=cached.id,
+            )
+            db.add(row)
+            db.commit()
+            return {
+                "report_id": row.id,
+                "cached": True,
+                "_provider": cached.provider,
+                "_model": cached.model,
+            }
+    if not pack.items:
+        raise ValueError(f"no evidence available for the {agent} analyst: {pack.missing}")
+    schema = SCHEMAS[agent]
+    last_close = pack.context.get("last_close")
+    # Numbers may come from any part of the pack the agent saw: evidence, notes, missing list.
+    evidence_text = "\n".join(
+        [e.statement for e in pack.items] + pack.notes + pack.missing + [str(last_close or "")]
+    )
+    try:
+        report, out = ctx.gateway.structured(
+            f"agent.{agent}",
+            "fast",
+            messages(agent, pack),
+            schema,
+            max_tokens=3000,
+            workflow_task_id=ctx.task_id,
+            check=lambda r: check_report(r, pack.ids, evidence_text, last_close),
+            deadline_s=900,  # free reasoning models are slow on full evidence packs
+        )
+    except Exception as exc:
+        reasons = [a.get("detail") for a in getattr(exc, "attempts", []) if a.get("detail")]
+        why = f" Rejected outputs: {' | '.join(r[:200] for r in reasons[-3:])}" if reasons else ""
+        with ctx.session_factory() as db:
+            db.add(
+                AnalystReport(
+                    run_id=ctx.run_id,
+                    instrument_id=inst_id,
+                    agent=agent,
+                    status="failed",
+                    input_hash=h,
+                    prompt_version=PROMPT_VERSION,
+                    evidence=pack_dict,
+                    error=f"{type(exc).__name__}: {str(exc)[:300]}.{why}",
+                )
+            )
+            db.commit()
+        raise
+    with ctx.session_factory() as db:
+        row = AnalystReport(
+            run_id=ctx.run_id,
+            instrument_id=inst_id,
+            agent=agent,
+            status="ok",
+            input_hash=h,
+            prompt_version=PROMPT_VERSION,
+            evidence=pack_dict,
+            report=report.model_dump(),
+            provider=out.result.provider,
+            model=out.result.model,
+        )
+        db.add(row)
+        db.commit()
+        return {
+            "report_id": row.id,
+            "cached": False,
+            "_provider": out.result.provider,
+            "_model": out.result.model,
+        }
+
+
+def build_evidence(ctx: Ctx) -> dict:
+    """Deterministic step: no LLM. Outputs feed each agent independently."""
+    with ctx.session_factory() as db:
+        inst = db.get(
+            Instrument, ctx.input["instrument_id"], options=[joinedload(Instrument.venue)]
+        )
+        return {name: build(db, inst).to_dict() for name, build in BUILDERS.items()}
+
+
+register(
+    "analysis",
+    [
+        ("evidence", [], build_evidence),
+        ("technical", ["evidence"], lambda c: run_agent(c, "technical")),
+        ("quantitative", ["evidence"], lambda c: run_agent(c, "quantitative")),
+        ("fundamental", ["evidence"], lambda c: run_agent(c, "fundamental")),
+    ],
+)
+
+
+def reports_for_run(db: Session, run: WorkflowRun) -> list[AnalystReport]:
+    return list(
+        db.scalars(
+            select(AnalystReport).where(AnalystReport.run_id == run.id).order_by(AnalystReport.id)
+        )
+    )

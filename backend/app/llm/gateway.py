@@ -165,11 +165,13 @@ class Gateway:
         """1-token request confirming an unlisted FREE model is served. Never used for paid."""
         assert not m.paid
         try:
-            res = client.chat(m.id, [{"role": "user", "content": "ping"}], max_tokens=1)
+            res = client.chat(
+                m.id, [{"role": "user", "content": "ping"}], max_tokens=1, extra=dict(m.extra_body)
+            )
         except LlmError as err:
             self._record(p.code, m.id, "probe", None, None, err)
             # Busy, or an empty 1-token reply from a reasoning model: it exists and is served.
-            return err.kind in ("rate_limited", "server", "malformed_output")
+            return err.kind in ("rate_limited", "server", "malformed_output", "timeout")
         self._record(p.code, m.id, "probe", None, res, None)
         return True
 
@@ -287,19 +289,27 @@ class Gateway:
         max_tokens: int = 2048,
         workflow_task_id: int | None = None,
         exclude: set[tuple[str, str]] | None = None,
+        deadline_s: float | None = None,
     ) -> Outcome:
         need = sum(len(m.get("content", "")) for m in messages) // 3 + max_tokens
         cands, attempts = self.eligible(tier, need, json_mode, exclude or set())
         start, total = self.clock(), 0
         for p, m in cands:
             for i in range(3):  # bounded retries per model
-                if total >= self.max_attempts or self.clock() - start > self.deadline_s:
+                if total >= self.max_attempts or self.clock() - start > (
+                    deadline_s or self.deadline_s
+                ):
                     raise LlmUnavailable("attempt or time budget exhausted", attempts)
                 total += 1
                 try:
                     with self.sems[p.code]:
                         res = self.client(p).chat(
-                            m.id, messages, max_tokens, 0.2, json_mode and m.json_mode
+                            m.id,
+                            messages,
+                            max_tokens,
+                            0.2,
+                            json_mode and m.json_mode,
+                            dict(m.extra_body),
                         )
                 except LlmError as err:
                     self._record(p.code, m.id, task, workflow_task_id, None, err)
@@ -311,7 +321,8 @@ class Gateway:
                         wait = (err.retry_after or 2**i) + random.random()
                     elif err.retryable and err.kind != "rate_limited":
                         wait = min(self.max_wait_s, 2**i) + random.random()
-                    if wait is None or i == 2:
+                    # A timed-out request already cost minutes: retry it at most once.
+                    if wait is None or i == 2 or (err.kind == "timeout" and i >= 1):
                         self._trip(p.code, m.id, err)
                         break
                     self.sleep(wait)
@@ -332,6 +343,8 @@ class Gateway:
         schema: type[T],
         max_tokens: int = 2048,
         workflow_task_id: int | None = None,
+        check: Callable[[T], None] | None = None,
+        deadline_s: float | None = None,
     ) -> tuple[T, Outcome]:
         """Completion validated against `schema`. One repair round per model; a model that still
         returns invalid output is excluded and the next candidate is tried."""
@@ -347,14 +360,19 @@ class Gateway:
         log: list[dict] = []
         while True:
             try:
-                out = self.complete(task, tier, msgs, True, max_tokens, workflow_task_id, exclude)
+                out = self.complete(
+                    task, tier, msgs, True, max_tokens, workflow_task_id, exclude, deadline_s
+                )
             except LlmUnavailable as exc:
                 raise LlmUnavailable(str(exc), log + exc.attempts) from exc
             log += out.attempts
             r = out.result
             for repair in (False, True):
                 try:
-                    return schema.model_validate(extract_json(r.content)), Outcome(r, log)
+                    parsed = schema.model_validate(extract_json(r.content))
+                    if check:
+                        check(parsed)  # semantic checks (e.g. citations) -> repair on failure
+                    return parsed, Outcome(r, log)
                 except (ValueError, ValidationError) as exc:
                     log.append(
                         {
@@ -379,7 +397,9 @@ class Gateway:
                     m = next(x for x in p.models if x.id == r.model)
                     try:
                         with self.sems[p.code]:
-                            r = self.client(p).chat(m.id, fix, max_tokens, 0.0, m.json_mode)
+                            r = self.client(p).chat(
+                                m.id, fix, max_tokens, 0.0, m.json_mode, dict(m.extra_body)
+                            )
                         self._record(p.code, m.id, task, workflow_task_id, r, None)
                     except LlmError as err:
                         self._record(p.code, m.id, task, workflow_task_id, None, err)

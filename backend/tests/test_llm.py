@@ -547,3 +547,53 @@ def test_unlisted_model_not_found_is_not_confirmed(sf) -> None:
     assert gw.probe("zai").verified_models == []
     http.chat["zai"] = [(200, {"choices": [{"message": {"content": ""}}]})]  # empty reasoning reply
     assert "glm-4.7-flash" in gw.probe("zai", force=True).verified_models
+
+
+def test_model_extra_body_sent_and_timeouts_retried_once(sf) -> None:
+    http = FakeHttp()
+    http.models["zai"] = ["glm-5.3"]
+    gw, _ = make_gateway(sf, http, keys={"ZAI_API_KEY": "zk"})
+    sent = []
+    orig = http.request
+
+    def spy(method, url, headers=None, timeout=None, json=None, params=None):
+        if json:
+            sent.append((json, timeout))
+        return orig(method, url, headers, timeout, json, params)
+
+    http.request = spy
+    gw.complete("t", "fast", MSG)
+    body, timeout = sent[-1]
+    assert body["thinking"] == {"type": "disabled"} and timeout == 180  # per-model/provider
+    import requests
+
+    calls = []
+
+    def slow(method, url, headers=None, timeout=None, json=None, params=None):
+        if method == "POST" and json and json.get("max_tokens", 0) > 1:
+            calls.append(json["model"])
+            raise requests.Timeout("slow")
+        return orig(method, url, headers, timeout, json, params)
+
+    http.request = slow
+    with pytest.raises(LlmUnavailable):
+        gw.complete("t", "fast", MSG)
+    assert calls.count("glm-4.7-flash") == 2  # first try + one retry, not three
+
+
+def test_submit_marks_run_pending_before_returning(sf) -> None:
+    gw, _ = make_gateway(sf, FakeHttp())
+
+    class NoPool(WfEngine):
+        pass
+
+    eng = NoPool(sf, gw)
+    eng.pool.submit = lambda *a, **k: None  # don't execute; just observe the status
+    with sf() as db:
+        run, _ = create_run(db, "llm_selftest", "k-pending")
+        run.status = "incomplete"
+        db.commit()
+    assert eng.submit(run.id) is True
+    with sf() as db:
+        assert db.get(WorkflowRun, run.id).status == "pending"
+    assert eng.submit(run.id) is False  # already active: duplicate execution refused

@@ -144,6 +144,24 @@ provider's reachability and confirmed models, run a self-test, and inspect the f
   task is marked failed and the run *incomplete*, never fabricated. **Resume** re-runs only
   unfinished steps, and runs interrupted by a restart become resumable.
 
+## AI analysts (specialist agents)
+
+On an instrument page, **Run AI analysts** starts three independent analysts (technical,
+quantitative, fundamental). Each one:
+- receives only its own **evidence pack** computed by code: indicators, levels, ATR reference
+  levels, risk statistics, backtests with walk-forward results, corporate actions, Codal
+  filings and real (USD) returns;
+- must cite evidence ids for every claim. Deterministic guards reject reports that cite
+  non-existent evidence, use numbers that don't appear in the evidence, mention timeframes
+  without data, or place stops/targets on the wrong side of their stated bias. A rejected
+  report gets one repair round, then the next model;
+- records the exact evidence, prompt version and model used. Identical inputs reuse the stored
+  report.
+
+If no provider produces a valid report, that analyst is marked **incomplete**. The reason is
+stored and nothing is guessed. Reports are AI interpretations of calculated evidence, not
+investment advice.
+
 ## Data integrity rules
 
 No fabricated market data. All data is labeled with its source and retrieval time, and

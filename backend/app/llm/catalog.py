@@ -27,6 +27,7 @@ class ModelDef:
     # False: the provider omits it from /models, so it is confirmed by a 1-token test call
     # instead (only ever done for FREE models).
     listed: bool = True
+    extra_body: tuple[tuple[str, object], ...] = ()  # provider-specific request options
 
 
 @dataclass(frozen=True)
@@ -42,6 +43,7 @@ class ProviderDef:
     free_note: str = ""
     keys_url: str = ""
     enabled_default: bool = True
+    timeout_s: float = 90.0  # per request; slow free tiers need more
     tags: tuple[str, ...] = field(default_factory=tuple)
 
 
@@ -139,13 +141,32 @@ PROVIDERS: dict[str, ProviderDef] = {
             ModelDef("glm-5.3", "strong", 89, 200 * K, 128 * K, paid=True),
             # Free per docs.z.ai/guides/overview/pricing (checked 2026-10-17), but absent from
             # the live /models list: confirmed by a 1-token call.
-            ModelDef("glm-4.7-flash", "fast", 78, 200 * K, 128 * K, listed=False),
-            ModelDef("glm-4.5-flash", "fast", 70, 128 * K, 96 * K, listed=False),
+            # Thinking disabled: measured 2.6x faster, 6x fewer tokens on the same prompt
+            # (2026-10-17); evidence is pre-computed, so long reasoning chains add little.
+            ModelDef(
+                "glm-4.7-flash",
+                "fast",
+                78,
+                200 * K,
+                128 * K,
+                listed=False,
+                extra_body=(("thinking", {"type": "disabled"}),),
+            ),
+            ModelDef(
+                "glm-4.5-flash",
+                "fast",
+                70,
+                128 * K,
+                96 * K,
+                listed=False,
+                extra_body=(("thinking", {"type": "disabled"}),),
+            ),
         ),
         data_use="Check Z.ai's terms for prompt retention.",
         free_note="GLM-4.7-Flash and GLM-4.5-Flash are free (1 concurrent request); other GLM "
         "models are paid (e.g. GLM-5.3 $1.40/M input). Reachable without VPN (2026-10-17).",
         keys_url="https://z.ai/manage-apikey/apikey-list",
+        timeout_s=180.0,
     ),
     "deepseek": ProviderDef(
         "deepseek",

@@ -204,4 +204,5 @@ def resume(run_id: int, session: SessionDep, engine: EngineDep) -> dict:
         return _run_out(run)
     if not engine.submit(run.id):
         raise HTTPException(409, "This run is already executing")
+    session.refresh(run)
     return _run_out(run)
