@@ -31,6 +31,7 @@ class InstrumentOut(BaseModel):
     instrument_type: InstrumentType
     base_currency: str | None
     quote_currency: str
+    isin: str | None
     is_active: bool
     updated_at: datetime
 
@@ -76,6 +77,15 @@ class SyncOut(BaseModel):
     created: int
     updated: int
     deactivated: int
+    calendar_days: int | None = None  # trading days loaded (session markets)
+
+
+class CapabilitiesOut(BaseModel):
+    timeframes: list[str]
+    calendar: str | None  # None = trades 24/7
+    adjustable: bool
+    disclosures: bool
+    price_unit: str  # currency prices are quoted in
 
 
 class FetchReportOut(BaseModel):
@@ -86,6 +96,8 @@ class FetchReportOut(BaseModel):
     incomplete_dropped: int
     invalid: list[str]
     duplicates: int
+    no_trade: int
+    corporate_actions: int
     error_kind: str | None
     error: str | None
 
@@ -97,6 +109,20 @@ class BarOut(BaseModel):
     l: float  # noqa: E741
     c: float
     v: float | None  # null = volume not provided by the source
+    oc: float | None = None  # exchange official close where it differs from `c` (last trade)
+    turnover: float | None = None  # traded value in the quote currency
+    trades: int | None = None
+
+
+class AdjustmentOut(BaseModel):
+    date: datetime  # first session on the new price basis
+    factor: float
+    prev_close: float
+    ref_price: float
+    explained_by: list[str]  # matching source records, e.g. "price_adjustment 2026-08-03"
+    missing_sessions: int  # trading days between the two bars without a bar
+    applied: bool  # used for adjusted prices
+    status: Literal["explained", "unexplained", "data_gap"]
 
 
 class GapOut(BaseModel):
@@ -120,5 +146,34 @@ class BarSeriesOut(BaseModel):
     freshness: Literal["fresh", "stale", "missing"]
     bars_behind: int
     gaps: list[GapOut]
+    gap_basis: Literal["continuous", "calendar"]
+    adjusted: bool
+    adjustments: list[AdjustmentOut]
     last_fetch: LastFetchOut | None
     note: str
+
+
+class DisclosureOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    tracing_no: int
+    symbol: str
+    company_name: str
+    title: str
+    letter_code: str | None
+    published_at: datetime
+    published_at_jalali: str  # as published by Codal (Tehran time, Solar Hijri)
+    url: str | None
+    excel_url: str | None
+    retrieved_at: datetime
+
+
+class DisclosureListOut(BaseModel):
+    items: list[DisclosureOut]
+    source: str
+    note: str
+
+
+class DisclosureRefreshOut(BaseModel):
+    stored: int
+    total_at_source: int

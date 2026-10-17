@@ -1,8 +1,9 @@
 """Deterministic data-quality checks. Problems are reported, never repaired by invention."""
 
 import math
+from bisect import bisect_left, bisect_right
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from typing import Literal
 
 from app.marketdata.types import RawBar, Timeframe
@@ -16,6 +17,7 @@ class BarCheck:
     incomplete: int = 0  # still-forming candles, dropped
     invalid: list[str] = field(default_factory=list)  # reasons, one per rejected bar
     duplicates: int = 0
+    no_trade: int = 0  # sessions without trades (suspensions); not stored as bars
 
 
 def is_closed(ts: datetime, tf: Timeframe, now: datetime) -> bool:
@@ -46,6 +48,10 @@ def check_bars(bars: list[RawBar], tf: Timeframe, now: datetime) -> BarCheck:
         seen.add(b.ts)
         if not is_closed(b.ts, tf, now):
             out.incomplete += 1
+        elif b.trades == 0:
+            # The source carries prices over on days without trades; storing them as a bar
+            # would invent an observation.
+            out.no_trade += 1
         elif reason := invalid_reason(b, tf):
             out.invalid.append(f"{b.ts.isoformat()}: {reason}")
         else:
@@ -76,3 +82,92 @@ def freshness(last_ts: datetime | None, tf: Timeframe, now: datetime) -> tuple[F
         return "missing", 0
     behind = max(0, int((last_closed_open(tf, now) - last_ts).total_seconds()) // tf.seconds)
     return ("fresh" if behind == 0 else "stale"), behind
+
+
+# ---------- session markets (trading calendar) ----------
+
+
+def day_ts(d: date) -> datetime:
+    """Daily bars of session markets are keyed by local trading date at 00:00 UTC."""
+    return datetime.combine(d, time(), UTC)
+
+
+def calendar_freshness(
+    last_ts: datetime | None, days: list[date], now: datetime
+) -> tuple[Freshness, int]:
+    """Like `freshness`, but counts only real trading days (sorted `days`) as expected bars."""
+    if last_ts is None:
+        return "missing", 0
+    closed = [d for d in days if is_closed(day_ts(d), Timeframe.D1, now)]
+    behind = len(closed) - bisect_right(closed, last_ts.date())
+    return ("fresh" if behind == 0 else "stale"), behind
+
+
+def calendar_gaps(ts: list[datetime], days: list[date]) -> list[tuple[datetime, int]]:
+    """Trading days with no bar between the first and last bar (suspensions or no trades),
+    as (timestamp after which days are missing, number of missing trading days)."""
+    if len(ts) < 2 or not days:
+        return []
+    have = {t.date() for t in ts}
+    lo, hi = bisect_left(days, ts[0].date()), bisect_right(days, ts[-1].date())
+    gaps: list[tuple[datetime, int]] = []
+    prev, missing = ts[0], 0
+    for d in days[lo:hi]:
+        if d in have:
+            if missing:
+                gaps.append((prev, missing))
+                missing = 0
+            prev = day_ts(d)
+        else:
+            missing += 1
+    return gaps
+
+
+# ---------- corporate-action adjustment ----------
+
+
+@dataclass(frozen=True)
+class Adjustment:
+    prev_ts: datetime  # last session on the old basis
+    ts: datetime  # first session priced on the new basis; earlier bars get `factor`
+    factor: float  # reference price / previous close (< 1 for dividends, capital increases)
+    prev_close: float
+    ref_price: float
+    missing_sessions: int = 0  # market trading days between the two bars without a bar
+
+
+def infer_adjustments(
+    bars: list[tuple[datetime, float, float | None]],
+    days: list[date] | None = None,
+    rel_tol: float = 0.0005,
+    abs_tol: float = 1.0,
+) -> list[Adjustment]:
+    """Adjustments from (ts, close, ref_price) rows sorted by ts.
+
+    The exchange's reference price for a session equals the previous close unless a corporate
+    action re-based it; the ratio is the adjustment factor (TSETMC methodology). With a
+    calendar, each event records how many trading days between the two bars have no bar:
+    the official close may have moved on those days, so such events need corroboration.
+    """
+    out = []
+    for (prev_ts, prev_close, _), (ts, _, ref) in zip(bars, bars[1:], strict=False):
+        if ref is None or prev_close <= 0 or ref <= 0:
+            continue
+        if abs(ref - prev_close) > max(abs_tol, rel_tol * prev_close):
+            missing = 0
+            if days:
+                missing = bisect_left(days, ts.date()) - bisect_right(days, prev_ts.date())
+            out.append(Adjustment(prev_ts, ts, ref / prev_close, prev_close, ref, missing))
+    return out
+
+
+def cumulative_factors(ts: list[datetime], adjustments: list[Adjustment]) -> list[float]:
+    """Multiplier per bar: product of factors of all adjustments after that bar."""
+    events = sorted(adjustments, key=lambda a: a.ts)
+    out, f, j = [1.0] * len(ts), 1.0, len(events) - 1
+    for i in range(len(ts) - 1, -1, -1):
+        while j >= 0 and events[j].ts > ts[i]:
+            f *= events[j].factor
+            j -= 1
+        out[i] = f
+    return out

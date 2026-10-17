@@ -5,7 +5,13 @@ from typing import Any
 
 import ccxt
 
-from app.marketdata.types import AdapterError, InstrumentSpec, RawBar, Timeframe
+from app.marketdata.types import (
+    AdapterError,
+    InstrumentSpec,
+    MarketDataAdapter,
+    RawBar,
+    Timeframe,
+)
 from app.models import AssetClass, InstrumentType
 
 
@@ -21,7 +27,7 @@ def _classify(exc: Exception) -> AdapterError:
     return AdapterError(kind, f"{type(exc).__name__}: {str(exc)[:300]}")
 
 
-class CcxtAdapter:
+class CcxtAdapter(MarketDataAdapter):
     """One CCXT exchange class (e.g. 'kucoin' spot or 'kucoinfutures' perpetuals).
 
     One instance per venue is reused so CCXT's built-in rate limiter is shared.
@@ -80,8 +86,9 @@ class CcxtAdapter:
         return specs
 
     def fetch_bars(
-        self, symbol: str, timeframe: Timeframe, since: datetime | None, limit: int
-    ) -> list[RawBar]:
+        self, external_id: str, symbol: str, timeframe: Timeframe, since: datetime | None,
+        limit: int,
+    ) -> list[RawBar]:  # fmt: skip
         since_ms = int(since.timestamp() * 1000) if since else None
         rows = self._call(self.ex.fetch_ohlcv, symbol, timeframe.value, since_ms, limit)
         return [

@@ -1,9 +1,8 @@
 """Provider-neutral market-data types shared by all adapters."""
 
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from enum import StrEnum
-from typing import Protocol
 
 from app.models import AssetClass, InstrumentType
 
@@ -30,6 +29,8 @@ class InstrumentSpec:
     base_currency: str | None
     quote_currency: str
     active: bool
+    isin: str | None = None
+    name_fa: str | None = None  # Persian name (Iranian venues)
 
 
 @dataclass(frozen=True, slots=True)
@@ -42,6 +43,20 @@ class RawBar:
     low: float
     close: float
     volume: float | None  # None = provider gave no volume (never substitute 0)
+    official_close: float | None = None  # regulated close where it differs from last trade
+    turnover: float | None = None  # traded value in the quote currency
+    trades: int | None = None  # number of trades; 0 = session without trades
+    ref_price: float | None = None  # exchange reference (adjusted previous official close)
+
+
+@dataclass(frozen=True, slots=True)
+class CorporateActionSpec:
+    kind: str  # price_adjustment | share_change
+    ex_date: date
+    price_before: float | None = None
+    price_after: float | None = None
+    shares_before: float | None = None
+    shares_after: float | None = None
 
 
 class AdapterError(Exception):
@@ -52,16 +67,27 @@ class AdapterError(Exception):
         self.kind = kind  # unreachable | rate_limited | bad_request | provider_error
 
 
-class MarketDataAdapter(Protocol):
-    source: str  # provider/venue code recorded on every stored bar
+class MarketDataAdapter:
+    """Base for venue adapters. Subclasses implement list_instruments, fetch_bars and ping."""
 
-    def list_instruments(self) -> list[InstrumentSpec]: ...
+    source: str  # provider/venue code recorded on every stored bar
+    timeframes: tuple[Timeframe, ...] = (Timeframe.H1, Timeframe.H4, Timeframe.D1)
+    full_history: bool = False  # one request returns the whole history (no paging)
+
+    def list_instruments(self) -> list[InstrumentSpec]:
+        raise NotImplementedError
 
     def fetch_bars(
-        self, symbol: str, timeframe: Timeframe, since: datetime | None, limit: int
-    ) -> list[RawBar]: ...
+        self, external_id: str, symbol: str, timeframe: Timeframe, since: datetime | None,
+        limit: int,
+    ) -> list[RawBar]:  # fmt: skip
+        raise NotImplementedError
 
-    def ping(self) -> None: ...
+    def fetch_corporate_actions(self, external_id: str) -> list[CorporateActionSpec]:
+        return []
+
+    def ping(self) -> None:
+        raise NotImplementedError
 
 
 def utc(dt: datetime) -> datetime:

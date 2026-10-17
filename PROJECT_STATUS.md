@@ -1,6 +1,6 @@
 # Project status
 
-_Last updated: 2026-10-17 · Current milestone: **3 — Iranian markets (in progress)**_
+_Last updated: 2026-10-17 · Current milestone: **3 — Iranian markets (complete, not yet committed)**_
 
 ## Confirmed requirements (from discovery, 2026-10-17)
 
@@ -20,8 +20,8 @@ _Last updated: 2026-10-17 · Current milestone: **3 — Iranian markets (in prog
 |---|---|---|
 | 1 | Foundation | ✅ done |
 | 2 | Market data: crypto via CCXT, bars, freshness, charts | ✅ done |
-| 3 | Iranian markets: TSETMC, Codal | in progress |
-| 4 | Other adapters: intl equities, gold, forex | — |
+| 3 | Iranian markets: TSETMC, Codal | ✅ done |
+| 4 | Other adapters: intl equities, gold, forex | next |
 | 5 | Technical analysis | — |
 | 6 | Quant engine and backtesting | — |
 | 7 | LLM infrastructure | — |
@@ -121,9 +121,83 @@ but disabled.
 - Instrument names for crypto are `BASE/QUOTE type`; CCXT doesn't provide full asset names.
 - Exchange terms of use apply to the public data; reviewed before any redistribution (M12).
 
+## Milestone 3: Iranian markets (TSE, IFB)
+
+**Discovery (2026-10-17, dev machine, no VPN):** `cdn.tsetmc.com` JSON API and
+`search.codal.ir` are reachable with no key. Findings that shaped the design:
+- **Units are IRR.** Turnover ÷ volume equals the VWAP-level price on every day checked.
+- **Venue from ISIN prefix,** verified against TSETMC's own `flow` field. TSE: IRO1, IRR1, IRT1.
+  IFB: IRO3, IRO5, IRO7 (base market), IRR3, IRT3. IRTK (flow 7, commodity funds) is excluded.
+- TSETMC spells names with Arabic ي/ك; Codal uses Persian ی/ک.
+- **Official close is not a trade price.** `pClosing` falls outside high/low on 285 of 4,247
+  Foolad trading days because of the base-volume rule.
+- **TSETMC's adjustment list is incomplete.** It misses 5 of Foolad's capital increases. The
+  reference price (`priceYesterday`) vs previous official close finds all 27 events, each
+  explained by a listed adjustment and/or a share change.
+- **TSETMC's responses are not stable.** The same request a few hours apart dropped a record
+  (2023-03-27) and zeroed a field (open of 2025-07-29).
+- Legacy `old.tsetmc.com …A=1` no longer returns adjusted prices.
+
+**Built**
+- `app/persian.py`: normalization (ي/ك → ی/ک, Persian/Arabic digits, ZWNJ and spacing
+  insensitivity), Jalali ↔ Gregorian conversion via `jdatetime`, Tehran time (UTC+03:30).
+- Search: a normalized `search_text` column (symbol, names, ISIN, plus a space-free copy);
+  exact symbol matches rank first. Migration `0003` backfills existing rows.
+- `TsetmcAdapter` (one rate-limited, cached client shared by TSE and IFB): instrument sync,
+  full daily history, corporate actions (adjustment list and share changes), and a trading
+  calendar derived from TEDPIX (4,306 days).
+- Bars: candle close = last trade, with `official_close`, `turnover`, `trades` and `ref_price`
+  stored. Daily bars of session markets are keyed by trading date at 00:00 UTC. No-trade
+  sessions are counted, not stored.
+- Calendar-aware freshness ("N trading days behind") and gaps (trading days without a bar).
+- Adjustments are inferred at read time and classified as `explained`, `unexplained`
+  (consecutive sessions, applied but flagged) or `data_gap` (sessions missing in between, not
+  applied). Prices are adjusted; volume and turnover are not.
+- `refresh?full=true` re-fetches everything and upserts, filling holes from degraded responses
+  without deleting anything.
+- Codal: `CodalClient` with symbol search, exact-symbol filter, Jalali → UTC conversion,
+  and links to the disclosure page and Excel file. Direct PDF links returned HTTP 400, so they
+  are not shown. API: refresh, list, reachability check.
+- UI: Persian RTL header (symbol, name, ISIN), adjusted/unadjusted and rial/toman toggles,
+  Jalali + Gregorian dates, an adjustment table with status, "Re-fetch all", an RTL
+  disclosures list, and Codal on the Data sources page.
+
+**Tests (executed 2026-10-17)**
+- Backend: 60 passed, 3 skipped (live) on **SQLite and PostgreSQL 17**. Live TSETMC, Codal
+  and KuCoin tests passed (`FORSYN_LIVE_TESTS=1`). `ruff` clean.
+- Frontend: 15 passed; `tsc -b` clean; build OK.
+- End-to-end on PostgreSQL with real data:
+  - TSE: 703 instruments (557 equity incl. 3 rights, 146 ETFs). IFB: 698 (491 equity,
+    207 ETFs). Counts match the market-watch probe exactly.
+  - Persian search variants (Arabic ك, no space, ISIN fragment) all find Foolad.
+  - Foolad: 4,659 records, of which 4,244 bars were stored, 414 no-trade sessions skipped and
+    1 degraded row rejected.
+  - Adjustments: 27 explained + 2 data gaps (not applied). The cumulative factor (0.001671)
+    equals an independent offline computation, and the share count grew 122.5×.
+  - 40 Codal filings stored with correct Tehran → UTC times.
+  - Chart, RTL, toman toggle and crypto page all checked in the browser.
+
+**Bugs found and fixed during M3**
+- TSETMC instruments had no `name_fa`, so the RTL layout never applied. Found only in the
+  e2e check; a backend test now covers it.
+- Searching without spaces ("فولادمبارکه") failed. Fixed with the space-free copy in search text.
+- Adjustment inference created false events across missing sessions. Fixed with calendar-based
+  `data_gap` classification.
+
+**Limitations**
+- Daily bars only (TSETMC). Intraday data is out of scope for swing horizons.
+- The calendar comes from TEDPIX history, so it's only as current as the last index record. A
+  bar for date D counts as closed from 00:00 UTC on D+1 (conservative).
+- The current price-limit band (`staticThreshold`) and market board/sector are not stored yet;
+  they're needed for the risk gate in M10.
+- Codal: titles and links only; financial statements are not parsed yet (M8 fundamentals).
+- Instruments missing from the market watch are deactivated on sync. Long suspensions could be
+  deactivated wrongly; history is kept.
+- Use of TSETMC/Codal data is for personal research; terms need reviewing before any
+  redistribution (M12).
+
 ## Next step
 
-Milestone 3: Iranian markets. Verify TSETMC and Codal reachability from this machine (with and
-without VPN), then build adapters for instruments (stable `insCode`, Persian names), daily
-adjusted and unadjusted prices, the Tehran trading calendar, rial/toman handling, Persian
-search normalization (ي/ی, ك/ک) and Codal disclosures.
+Milestone 4: other market adapters. Investigate and verify free sources for international
+equities/ETFs, gold/silver (spot vs futures vs CFD) and forex (including USD/IRR, where a
+reliable source exists), one adapter at a time with reachability and licensing checks.

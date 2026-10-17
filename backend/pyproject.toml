@@ -12,6 +12,9 @@ dependencies = [
     "alembic>=1.14",
     "psycopg[binary]>=3.2",
     "ccxt>=4.5",
+    "jdatetime>=6.1",
+    "requests>=2.32",
+    "tzdata>=2024.1",
 ]
 
 [project.optional-dependencies]

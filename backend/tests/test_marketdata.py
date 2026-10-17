@@ -13,7 +13,13 @@ from app.api.marketdata import adapter_provider
 from app.main import app
 from app.marketdata import quality, registry, service
 from app.marketdata.ccxt_adapter import CcxtAdapter
-from app.marketdata.types import AdapterError, InstrumentSpec, RawBar, Timeframe
+from app.marketdata.types import (
+    AdapterError,
+    InstrumentSpec,
+    MarketDataAdapter,
+    RawBar,
+    Timeframe,
+)
 from app.models import AssetClass, Bar, DataFetch, Instrument, InstrumentType
 
 NOW = datetime(2026, 10, 17, 9, 30, tzinfo=UTC)
@@ -24,7 +30,7 @@ def synthetic_bar(ts: datetime, price: float = 100.0, volume: float | None = 1.0
     return RawBar(ts, price, price + 2, price - 2, price + 1, volume)
 
 
-class FakeAdapter:
+class FakeAdapter(MarketDataAdapter):
     """Deterministic in-memory venue producing synthetic hourly bars up to (and including)
     the still-forming candle at `now`, like a real exchange does."""
 
@@ -44,7 +50,7 @@ class FakeAdapter:
     def list_instruments(self) -> list[InstrumentSpec]:
         return self.specs
 
-    def fetch_bars(self, symbol, timeframe, since, limit):
+    def fetch_bars(self, external_id, symbol, timeframe, since, limit):
         self.calls += 1
         if self.fail_after_calls is not None and self.calls > self.fail_after_calls:
             raise AdapterError("unreachable", "simulated network failure")
@@ -203,7 +209,7 @@ def test_ccxt_adapter_maps_markets_and_bars() -> None:
     spot_only = CcxtAdapter("kucoin", "kucoin", market_types=frozenset({"spot"}),
                             exchange=FakeExchange())  # fmt: skip
     assert [s.external_id for s in spot_only.list_instruments()] == ["BTC-USDT"]
-    (bar,) = a.fetch_bars("BTC/USDT", H1, None, 1)
+    (bar,) = a.fetch_bars("BTC-USDT", "BTC/USDT", H1, None, 1)
     assert bar.ts == datetime.fromtimestamp(1_760_000_400, UTC) and bar.volume is None
 
 
@@ -282,6 +288,6 @@ def test_api_errors(client: TestClient, fake_venue, session: Session) -> None:
 def test_live_kucoin_daily_bars() -> None:
     a = CcxtAdapter("kucoin", "kucoin")
     now = datetime.now(UTC)
-    bars = a.fetch_bars("BTC/USDT", Timeframe.D1, now - timedelta(days=10), 20)
+    bars = a.fetch_bars("BTC-USDT", "BTC/USDT", Timeframe.D1, now - timedelta(days=10), 20)
     checked = quality.check_bars(bars, Timeframe.D1, now)
     assert len(checked.valid) >= 8 and not checked.invalid

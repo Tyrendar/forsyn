@@ -21,6 +21,7 @@ export interface Instrument {
   instrument_type: string;
   base_currency: string | null;
   quote_currency: string;
+  isin?: string | null;
   is_active: boolean;
   updated_at: string;
 }
@@ -63,6 +64,15 @@ export interface SyncResult {
   created: number;
   updated: number;
   deactivated: number;
+  calendar_days: number | null;
+}
+
+export interface Capabilities {
+  timeframes: Timeframe[];
+  calendar: string | null;
+  adjustable: boolean;
+  disclosures: boolean;
+  price_unit: string;
 }
 
 export interface FetchReport {
@@ -73,6 +83,8 @@ export interface FetchReport {
   incomplete_dropped: number;
   invalid: string[];
   duplicates: number;
+  no_trade: number;
+  corporate_actions: number;
   error_kind: string | null;
   error: string | null;
 }
@@ -84,6 +96,34 @@ export interface BarPoint {
   l: number;
   c: number;
   v: number | null;
+  /** Exchange official close where it differs from the last trade `c` (TSETMC). */
+  oc?: number | null;
+  turnover?: number | null;
+  trades?: number | null;
+}
+
+export interface Adjustment {
+  date: string;
+  factor: number;
+  prev_close: number;
+  ref_price: number;
+  explained_by: string[];
+  missing_sessions: number;
+  applied: boolean;
+  status: "explained" | "unexplained" | "data_gap";
+}
+
+export interface Disclosure {
+  tracing_no: number;
+  symbol: string;
+  company_name: string;
+  title: string;
+  letter_code: string | null;
+  published_at: string;
+  published_at_jalali: string;
+  url: string | null;
+  excel_url: string | null;
+  retrieved_at: string;
 }
 
 export interface BarSeries {
@@ -96,6 +136,9 @@ export interface BarSeries {
   freshness: "fresh" | "stale" | "missing";
   bars_behind: number;
   gaps: { after: string; missing: number }[];
+  gap_basis: "continuous" | "calendar";
+  adjusted: boolean;
+  adjustments: Adjustment[];
   last_fetch: { status: string; finished_at: string | null; error: string | null } | null;
   note: string;
 }
@@ -136,14 +179,32 @@ export const api = {
   instruments: (q?: string, assetClass?: AssetClass) =>
     get<Page<Instrument>>("/instruments", { q: q || undefined, asset_class: assetClass }),
   instrument: (id: number) => get<Instrument>(`/instruments/${id}`),
-  bars: (id: number, timeframe: Timeframe) =>
-    get<BarSeries>(`/instruments/${id}/bars`, { timeframe }),
+  capabilities: (id: number) => get<Capabilities>(`/instruments/${id}/capabilities`),
+  bars: (id: number, timeframe: Timeframe, adjusted = false) =>
+    get<BarSeries>(`/instruments/${id}/bars`, {
+      timeframe,
+      adjusted: adjusted ? "true" : undefined,
+    }),
   // A failed fetch still returns its report (HTTP 502), which the UI shows.
-  refreshBars: (id: number, timeframe: Timeframe) =>
-    request<FetchReport>("POST", `/instruments/${id}/bars/refresh`, { timeframe }, [502]),
+  refreshBars: (id: number, timeframe: Timeframe, full = false) =>
+    request<FetchReport>(
+      "POST",
+      `/instruments/${id}/bars/refresh`,
+      { timeframe, full: full ? "true" : undefined },
+      [502],
+    ),
   marketVenues: () => get<MarketVenue[]>("/marketdata/venues"),
   checkVenue: (code: string) => request<VenueCheck>("POST", `/marketdata/venues/${code}/check`),
   syncVenue: (code: string) => request<SyncResult>("POST", `/marketdata/venues/${code}/sync`),
+  checkCodal: () => request<VenueCheck>("POST", "/disclosures/check"),
+  disclosures: (id: number) =>
+    get<{ items: Disclosure[]; source: string; note: string }>(`/instruments/${id}/disclosures`),
+  refreshDisclosures: (id: number, pages = 1) =>
+    request<{ stored: number; total_at_source: number }>(
+      "POST",
+      `/instruments/${id}/disclosures/refresh`,
+      { pages: String(pages) },
+    ),
 };
 
 export const fmtUtc = (iso: string | null) =>

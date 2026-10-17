@@ -52,6 +52,8 @@ Secrets stay in the backend: the browser talks only to the backend through the `
 | `FORSYN_API_HOST`, `FORSYN_API_PORT`, `FORSYN_CORS_ORIGINS` | API binding (keep loopback) |
 | `FORSYN_CRYPTO_VENUES` | enabled crypto venues (JSON list) |
 | `FORSYN_MARKETDATA_PROXY` | optional http/socks5 proxy for exchange requests |
+| `FORSYN_IRAN_MARKETS` | enable TSE/IFB (TSETMC) and Codal (default `true`) |
+| `FORSYN_IRAN_PROXY` | optional proxy for TSETMC/Codal only |
 | `TEST_DATABASE_URL` | optional Postgres for tests |
 | `FORSYN_LIVE_TESTS` | `1` runs tests that hit real exchange APIs |
 
@@ -61,6 +63,21 @@ Open **Data sources** in the UI: check a venue's reachability from your network,
 its instrument list. On an instrument page, **Fetch latest** downloads closed 1h/4h/1d bars
 (about 1000 bars the first time, then only new bars). Data comes from public, keyless exchange
 endpoints via [CCXT](https://github.com/ccxt/ccxt). Each exchange's terms of use apply.
+
+## Iranian markets (TSE, IFB)
+
+Sync **TSE** and **IFB** on the Data sources page. This loads stocks, base-market stocks,
+rights and ETFs from TSETMC, plus the Tehran trading calendar (the days TEDPIX traded). Each
+instrument page offers daily bars (full history), adjusted or unadjusted prices, rial or toman
+display, Solar Hijri dates and Codal disclosures.
+
+- Prices are stored as published, in **IRR**. Toman (IRR ÷ 10) is a display option only.
+- Candle close = last trade price. TSETMC's official closing price is kept separately because
+  the base-volume rule can push it outside the day's high/low.
+- Adjusted prices are computed on request from the exchange reference price
+  (`priceYesterday`) versus the previous official close. Each adjustment is matched against
+  TSETMC's adjustment and share-change records. Moves across sessions missing from the data
+  are reported but **not** applied.
 
 ## Data integrity rules
 

@@ -2,12 +2,16 @@ import { screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { App } from "@/App";
-import type { BarSeries, FetchReport, Instrument, MarketVenue } from "@/lib/api";
+import type { BarSeries, Capabilities, FetchReport, Instrument, MarketVenue } from "@/lib/api";
 import { mockFetch, renderWithProviders } from "./utils";
 
 // Canvas charts don't render in jsdom; assert on the bars handed to the chart instead.
 vi.mock("@/components/PriceChart", () => ({
-  PriceChart: ({ bars }: { bars: unknown[] }) => <div data-testid="price-chart">{bars.length} bars</div>,
+  PriceChart: ({ bars }: { bars: { c: number }[] }) => (
+    <div data-testid="price-chart">
+      {bars.length} bars, first close {bars[0]?.c}
+    </div>
+  ),
 }));
 
 const healthy = { status: "ok", version: "0.1.0", time: "", components: {} };
@@ -43,12 +47,24 @@ const series = (over: Partial<BarSeries> = {}): BarSeries => ({
   gaps: [],
   last_fetch: { status: "ok", finished_at: "2026-10-17T09:00:00Z", error: null },
   note: "Closed bars only.",
+  gap_basis: "continuous",
+  adjusted: false,
+  adjustments: [],
   ...over,
 });
+
+const cryptoCaps: Capabilities = {
+  timeframes: ["1h", "4h", "1d"],
+  calendar: null,
+  adjustable: false,
+  disclosures: false,
+  price_unit: "USDT",
+};
 
 function routes(bars: BarSeries, refresh: [number, FetchReport] | null = null) {
   return mockFetch((url) => {
     if (url.startsWith("/api/health")) return [200, healthy];
+    if (url.endsWith("/capabilities")) return [200, cryptoCaps];
     if (url.includes("/bars/refresh") && refresh) return refresh;
     if (url.includes("/bars")) return [200, bars];
     if (url.startsWith("/api/instruments/7")) return [200, inst];
@@ -62,7 +78,10 @@ describe("Instrument detail page", () => {
     renderWithProviders(<App />, "/instruments/7");
     expect(await screen.findByTestId("price-chart")).toHaveTextContent("2 bars");
     expect(screen.getByText(/source kucoin/)).toBeInTheDocument();
-    expect(screen.getByText(/last closed bar 2026-10-16 00:00 UTC/)).toBeInTheDocument();
+    expect(screen.getByText("2026-10-16 00:00 UTC")).toBeInTheDocument();
+    // crypto: no adjustment / rial toggles, no disclosures
+    expect(screen.queryByRole("tablist", { name: "Price unit" })).toBeNull();
+    expect(screen.queryByText(/Disclosures/)).toBeNull();
   });
 
   it("warns about stale data, gaps and last fetch errors", async () => {
@@ -83,7 +102,7 @@ describe("Instrument detail page", () => {
   it("shows an empty state and reports a failed fetch honestly", async () => {
     const report: FetchReport = {
       status: "error", source: "kucoin", received: 0, stored: 0, incomplete_dropped: 0,
-      invalid: [], duplicates: 0, error_kind: "unreachable", error: "ExchangeNotAvailable: 403",
+      invalid: [], duplicates: 0, no_trade: 0, corporate_actions: 0, error_kind: "unreachable", error: "ExchangeNotAvailable: 403",
     };
     const fetchMock = routes(series({ bars: [], freshness: "missing", sources: [] }), [502, report]);
     renderWithProviders(<App />, "/instruments/7");
@@ -104,6 +123,101 @@ describe("Instrument detail page", () => {
         "/api/instruments/7/bars?timeframe=4h",
       ),
     );
+  });
+});
+
+describe("Iranian instrument page", () => {
+  const foolad: Instrument = {
+    ...inst,
+    id: 9,
+    venue: { id: 2, code: "TSE", name: "Tehran Stock Exchange", country: "IR", timezone: "Asia/Tehran" },
+    external_id: "111",
+    symbol: "فولاد",
+    name: "فولاد مبارکه اصفهان",
+    name_fa: "فولاد مبارکه اصفهان",
+    asset_class: "equity",
+    instrument_type: "stock",
+    base_currency: null,
+    quote_currency: "IRR",
+    isin: "IRO1FOLD0001",
+  };
+  const caps: Capabilities = {
+    timeframes: ["1d"],
+    calendar: "XTEH",
+    adjustable: true,
+    disclosures: true,
+    price_unit: "IRR",
+  };
+  const iranSeries = series({
+    sources: ["tsetmc"],
+    bars: [{ t: 1_791_590_400, o: 4500, h: 4600, l: 4400, c: 4540, v: 10, oc: 4530 }],
+    last_bar_open: "2026-10-14T00:00:00Z",
+    gap_basis: "calendar",
+    gaps: [{ after: "2026-10-05T00:00:00Z", missing: 2 }],
+    adjustments: [
+      { date: "2026-08-08T00:00:00Z", factor: 0.7589, prev_close: 3359, ref_price: 2549,
+        explained_by: ["price_adjustment 2026-08-03", "share_change 2026-03-30"],
+        missing_sessions: 100, applied: true, status: "explained" },
+      { date: "2025-07-30T00:00:00Z", factor: 0.97, prev_close: 3047, ref_price: 2956,
+        explained_by: [], missing_sessions: 1, applied: false, status: "data_gap" },
+    ],
+  });
+
+  function iranRoutes() {
+    return mockFetch((url) => {
+      if (url.startsWith("/api/health")) return [200, healthy];
+      if (url.endsWith("/capabilities")) return [200, caps];
+      if (url.includes("/disclosures"))
+        return [200, { source: "codal.ir", note: "n", items: [{
+          tracing_no: 1, symbol: "فولاد", company_name: "فولاد مبارکه", title: "گزارش فعالیت ماهانه",
+          letter_code: "ن-30", published_at: "2026-09-29T15:25:34Z",
+          published_at_jalali: "1405/07/07 18:55:34", url: "https://www.codal.ir/Reports/Decision.aspx?x=1",
+          excel_url: null, retrieved_at: "2026-10-17T10:00:00Z" }] }];
+      if (url.includes("/bars")) return [200, iranSeries];
+      if (url.startsWith("/api/instruments/9")) return [200, foolad];
+      return [404, { detail: "Not found" }];
+    });
+  }
+
+  it("renders RTL Persian header, Jalali dates, calendar gaps and explained adjustments", async () => {
+    const fetchMock = iranRoutes();
+    renderWithProviders(<App />, "/instruments/9");
+    const heading = await screen.findByRole("heading", { name: "فولاد" });
+    expect(heading.closest("[dir]")).toHaveAttribute("dir", "rtl");
+    expect(await screen.findByText(/1405\/07\/22 \(2026-10-14\)/)).toBeInTheDocument();
+    expect(screen.getByText(/2 trading day\(s\) without trades/)).toBeInTheDocument();
+    expect(screen.getByText(/price_adjustment 2026-08-03, share_change 2026-03-30/)).toBeInTheDocument();
+    expect(screen.getByText(/1 session\(s\) missing in between/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Re-fetch all" })).toBeInTheDocument();
+    // adjusted prices are the default for adjustable venues; only daily bars are offered
+    expect(fetchMock.mock.calls.map(([u]) => String(u))).toContain(
+      "/api/instruments/9/bars?timeframe=1d&adjusted=true",
+    );
+    expect(screen.queryByRole("tablist", { name: "Timeframe" })).toBeNull();
+  });
+
+  it("switches to unadjusted prices and converts rials to tomans for display", async () => {
+    const fetchMock = iranRoutes();
+    renderWithProviders(<App />, "/instruments/9");
+    expect(await screen.findByTestId("price-chart")).toHaveTextContent("first close 4540");
+    await userEvent.click(screen.getByRole("tab", { name: "Toman" }));
+    expect(screen.getByTestId("price-chart")).toHaveTextContent("first close 454");
+    expect(screen.getByText(/tomans \(IRR ÷ 10\)/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("tab", { name: "Unadjusted" }));
+    await waitFor(() =>
+      expect(fetchMock.mock.calls.map(([u]) => String(u))).toContain(
+        "/api/instruments/9/bars?timeframe=1d",
+      ),
+    );
+  });
+
+  it("lists Codal disclosures right-to-left with links to codal.ir", async () => {
+    iranRoutes();
+    renderWithProviders(<App />, "/instruments/9");
+    const link = await screen.findByRole("link", { name: "گزارش فعالیت ماهانه" });
+    expect(link).toHaveAttribute("href", "https://www.codal.ir/Reports/Decision.aspx?x=1");
+    expect(link.closest("ul")).toHaveAttribute("dir", "rtl");
+    expect(screen.getByText("1405/07/07 18:55:34")).toBeInTheDocument();
   });
 });
 

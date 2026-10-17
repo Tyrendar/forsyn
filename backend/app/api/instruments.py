@@ -1,9 +1,10 @@
 from fastapi import APIRouter, HTTPException, Query
-from sqlalchemy import func, or_, select
+from sqlalchemy import case, func, or_, select
 from sqlalchemy.orm import joinedload
 
 from app.db import SessionDep
 from app.models import AssetClass, Instrument, Venue
+from app.persian import normalize_fa, search_variants
 from app.schemas import InstrumentOut, InstrumentPage, VenueOut
 
 router = APIRouter(tags=["instruments"])
@@ -25,16 +26,13 @@ def list_instruments(
     offset: int = Query(0, ge=0),
 ) -> InstrumentPage:
     stmt = select(Instrument).join(Instrument.venue)
+    exact = None
     if q:
-        # Persian character normalization (ي/ی, ك/ک) is added with the Iranian adapters.
-        pattern = f"%{q.strip()}%"
+        # Matches regardless of Arabic/Persian letter forms, digits, case and half-spaces.
         stmt = stmt.where(
-            or_(
-                Instrument.symbol.ilike(pattern),
-                Instrument.name.ilike(pattern),
-                Instrument.name_fa.ilike(pattern),
-            )
+            or_(*(Instrument.search_text.contains(v, autoescape=True) for v in search_variants(q)))
         )
+        exact = func.lower(Instrument.symbol) == normalize_fa(q).lower()
     if asset_class:
         stmt = stmt.where(Instrument.asset_class == asset_class)
     if venue:
@@ -45,7 +43,11 @@ def list_instruments(
     total = session.scalar(select(func.count()).select_from(stmt.subquery())) or 0
     rows = session.scalars(
         stmt.options(joinedload(Instrument.venue))
-        .order_by(Instrument.symbol, Instrument.id)
+        .order_by(
+            *([case((exact, 0), else_=1)] if exact is not None else []),
+            Instrument.symbol,
+            Instrument.id,
+        )
         .limit(limit)
         .offset(offset)
     )

@@ -1,33 +1,67 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { useParams } from "react-router";
+import { DisclosuresPanel } from "@/components/DisclosuresPanel";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { PriceChart } from "@/components/PriceChart";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
-import { api, type BarSeries, fmtUtc, type Timeframe } from "@/lib/api";
+import { api, type BarSeries, type FetchReport, fmtUtc, type Timeframe } from "@/lib/api";
+import { fmtJalaliDay, type PriceUnit, unitDivisor } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
-const TIMEFRAMES: Timeframe[] = ["1h", "4h", "1d"];
+function Toggle<T extends string>(props: {
+  label: string;
+  value: T;
+  options: { value: T; label: string }[];
+  onChange: (v: T) => void;
+}) {
+  return (
+    <div role="tablist" aria-label={props.label} className="flex rounded-md border p-0.5">
+      {props.options.map((o) => (
+        <button
+          key={o.value}
+          type="button"
+          role="tab"
+          aria-selected={o.value === props.value}
+          onClick={() => props.onChange(o.value)}
+          className={cn(
+            "rounded px-2.5 py-1 text-xs",
+            o.value === props.value ? "bg-muted font-medium" : "text-muted-foreground",
+          )}
+        >
+          {o.label}
+        </button>
+      ))}
+    </div>
+  );
+}
 
-function DataStatus({ s }: { s: BarSeries }) {
+function DataStatus({ s, session }: { s: BarSeries; session: boolean }) {
   const tone = { fresh: "text-ok", stale: "text-warn", missing: "text-muted-foreground" }[
     s.freshness
   ];
-  const missingBars = s.gaps.reduce((n, g) => n + g.missing, 0);
+  const missing = s.gaps.reduce((n, g) => n + g.missing, 0);
+  const lastBar = session
+    ? `${fmtJalaliDay(s.last_bar_open)} (${s.last_bar_open?.slice(0, 10) ?? "—"})`
+    : fmtUtc(s.last_bar_open);
   return (
     <div className="space-y-1 text-xs text-muted-foreground">
       <p>
         <span className={cn("font-medium", tone)}>
-          {s.freshness === "stale" ? `Stale: ${s.bars_behind} closed bar(s) not fetched` : s.freshness}
+          {s.freshness === "stale"
+            ? `Stale: ${s.bars_behind} ${session ? "trading day(s)" : "closed bar(s)"} not fetched`
+            : s.freshness}
         </span>
-        {" · "}last closed bar {fmtUtc(s.last_bar_open)} · retrieved {fmtUtc(s.last_retrieved_at)}
-        {" · "}source {s.sources.join(", ") || "—"}
+        {" · "}last bar <span className="num">{lastBar}</span> · retrieved{" "}
+        {fmtUtc(s.last_retrieved_at)} · source {s.sources.join(", ") || "—"}
       </p>
-      {missingBars > 0 && (
+      {missing > 0 && (
         <p className="text-warn">
-          {missingBars} bar(s) missing in {s.gaps.length} gap(s) in the shown range. Gaps are
-          left empty, not filled in.
+          {s.gap_basis === "calendar"
+            ? `${missing} trading day(s) without trades (suspensions or no trades) in ${s.gaps.length} gap(s).`
+            : `${missing} bar(s) missing in ${s.gaps.length} gap(s).`}{" "}
+          Gaps are left empty, not filled in.
         </p>
       )}
       {s.last_fetch?.error && (
@@ -36,102 +70,200 @@ function DataStatus({ s }: { s: BarSeries }) {
         </p>
       )}
       <p>{s.note}</p>
+      {s.adjustments.length > 0 && (
+        <details>
+          <summary className="cursor-pointer">
+            {s.adjustments.length} corporate-action adjustment(s) detected
+          </summary>
+          <table className="mt-1 text-xs">
+            <thead>
+              <tr className="text-left">
+                <th className="pe-4 font-medium">First session</th>
+                <th className="pe-4 font-medium">Factor</th>
+                <th className="pe-4 font-medium">Matches source record</th>
+                <th className="font-medium">Used</th>
+              </tr>
+            </thead>
+            <tbody>
+              {[...s.adjustments].reverse().map((a) => (
+                <tr key={a.date}>
+                  <td className="num pe-4">
+                    {fmtJalaliDay(a.date)} ({a.date.slice(0, 10)})
+                  </td>
+                  <td className="num pe-4">{a.factor.toFixed(4)}</td>
+                  <td className={cn("pe-4", a.status !== "explained" && "text-warn")}>
+                    {a.status === "explained"
+                      ? a.explained_by.join(", ")
+                      : a.status === "data_gap"
+                        ? `none; ${a.missing_sessions} session(s) missing in between (likely a data gap)`
+                        : "none (consecutive sessions re-based)"}
+                  </td>
+                  <td>{a.applied ? "yes" : "no"}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </details>
+      )}
     </div>
   );
 }
 
+function reportText(r: FetchReport): string {
+  if (r.status === "error") return `Fetch failed (${r.error_kind}): ${r.error}`;
+  const parts = [`Fetched from ${r.source}: ${r.stored} closed bar(s) stored`];
+  if (r.incomplete_dropped) parts.push(`${r.incomplete_dropped} forming candle skipped`);
+  if (r.no_trade) parts.push(`${r.no_trade} no-trade session(s) skipped`);
+  if (r.invalid.length) parts.push(`${r.invalid.length} invalid rejected`);
+  if (r.corporate_actions) parts.push(`${r.corporate_actions} corporate-action record(s)`);
+  return parts.join(", ") + (r.status === "partial" ? ` (partial: ${r.error})` : "");
+}
+
 export function InstrumentDetailPage() {
   const id = Number(useParams().id);
-  const [tf, setTf] = useState<Timeframe>("1d");
+  const [tfChoice, setTf] = useState<Timeframe | null>(null);
+  const [adjusted, setAdjusted] = useState(true);
+  const [unit, setUnit] = useState<PriceUnit>("IRR");
   const qc = useQueryClient();
 
   const inst = useQuery({ queryKey: ["instrument", id], queryFn: () => api.instrument(id) });
-  const series = useQuery({ queryKey: ["bars", id, tf], queryFn: () => api.bars(id, tf) });
+  const caps = useQuery({ queryKey: ["caps", id], queryFn: () => api.capabilities(id) });
+  const timeframes = caps.data?.timeframes ?? [];
+  const tf: Timeframe = tfChoice ?? (timeframes.includes("1d") ? "1d" : (timeframes[0] ?? "1d"));
+  const adjust = Boolean(caps.data?.adjustable && adjusted);
+  const session = Boolean(caps.data?.calendar);
+  const isRial = caps.data?.price_unit === "IRR";
+
+  const series = useQuery({
+    queryKey: ["bars", id, tf, adjust],
+    queryFn: () => api.bars(id, tf, adjust),
+    enabled: caps.isSuccess,
+  });
   const refresh = useMutation({
-    mutationFn: () => api.refreshBars(id, tf),
+    mutationFn: (full: boolean) => api.refreshBars(id, tf, full),
     onSettled: () => qc.invalidateQueries({ queryKey: ["bars", id, tf] }),
   });
-  const report = refresh.data;
+
+  const div = isRial ? unitDivisor(unit) : 1;
+  const bars = useMemo(
+    () =>
+      (series.data?.bars ?? []).map((b) =>
+        div === 1 ? b : { ...b, o: b.o / div, h: b.h / div, l: b.l / div, c: b.c / div },
+      ),
+    [series.data, div],
+  );
 
   if (inst.error) return <p className="text-sm text-bad">{inst.error.message}</p>;
   const i = inst.data;
+  const persian = Boolean(i?.name_fa);
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <h1 className="text-lg font-semibold">
-          {i ? (
-            <>
-              <bdi>{i.symbol}</bdi>{" "}
-              <span className="text-sm font-normal text-muted-foreground">
-                {i.venue.name} · {i.instrument_type} · quoted in {i.quote_currency}
-              </span>
-            </>
-          ) : (
-            "Loading…"
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div dir={persian ? "rtl" : undefined} lang={persian ? "fa" : undefined}>
+          <h1 className="text-lg font-semibold">{i ? <bdi>{i.symbol}</bdi> : "Loading…"}</h1>
+          {i && (
+            <p className="text-sm text-muted-foreground">
+              {persian ? <bdi>{i.name_fa}</bdi> : i.name} · {i.venue.name} · {i.instrument_type}
+              {i.isin && (
+                <>
+                  {" · "}
+                  <span className="num">{i.isin}</span>
+                </>
+              )}
+            </p>
           )}
-        </h1>
-        <div className="flex items-center gap-2">
-          <div role="tablist" aria-label="Timeframe" className="flex rounded-md border p-0.5">
-            {TIMEFRAMES.map((t) => (
-              <button
-                key={t}
-                type="button"
-                role="tab"
-                aria-selected={t === tf}
-                onClick={() => setTf(t)}
-                className={cn(
-                  "rounded px-2.5 py-1 text-xs",
-                  t === tf ? "bg-muted font-medium" : "text-muted-foreground",
-                )}
-              >
-                {t}
-              </button>
-            ))}
-          </div>
-          <Button onClick={() => refresh.mutate()} disabled={refresh.isPending}>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          {timeframes.length > 1 && (
+            <Toggle
+              label="Timeframe"
+              value={tf}
+              options={timeframes.map((t) => ({ value: t, label: t }))}
+              onChange={setTf}
+            />
+          )}
+          {caps.data?.adjustable && (
+            <Toggle
+              label="Price adjustment"
+              value={adjusted ? "adj" : "raw"}
+              options={[
+                { value: "adj", label: "Adjusted" },
+                { value: "raw", label: "Unadjusted" },
+              ]}
+              onChange={(v) => setAdjusted(v === "adj")}
+            />
+          )}
+          {isRial && (
+            <Toggle
+              label="Price unit"
+              value={unit}
+              options={[
+                { value: "IRR", label: "Rial" },
+                { value: "toman", label: "Toman" },
+              ]}
+              onChange={setUnit}
+            />
+          )}
+          <Button
+            onClick={() => refresh.mutate(false)}
+            disabled={refresh.isPending || !caps.isSuccess}
+          >
             {refresh.isPending ? "Fetching…" : "Fetch latest"}
           </Button>
+          {session && (
+            <Button
+              variant="outline"
+              title="Re-download the whole history and fill holes (never deletes stored bars)"
+              onClick={() => refresh.mutate(true)}
+              disabled={refresh.isPending}
+            >
+              Re-fetch all
+            </Button>
+          )}
         </div>
       </div>
 
-      {(report || refresh.error) && (
+      {(refresh.data || refresh.error) && (
         <p
           role="status"
           className={cn(
             "text-xs",
-            refresh.error || report?.status === "error" ? "text-bad" : "text-muted-foreground",
+            refresh.error || refresh.data?.status === "error" ? "text-bad" : "text-muted-foreground",
           )}
         >
-          {refresh.error
-            ? `Fetch failed: ${refresh.error.message}`
-            : report?.status === "error"
-              ? `Fetch failed (${report.error_kind}): ${report.error}`
-              : `Fetched from ${report?.source}: ${report?.stored} closed bar(s) stored` +
-                (report?.incomplete_dropped ? `, ${report.incomplete_dropped} forming candle skipped` : "") +
-                (report?.invalid.length ? `, ${report.invalid.length} invalid rejected` : "") +
-                (report?.status === "partial" ? ` (partial: ${report.error})` : "")}
+          {refresh.error ? `Fetch failed: ${refresh.error.message}` : reportText(refresh.data!)}
         </p>
       )}
 
       <Card>
-        {series.error ? (
-          <p className="text-sm text-bad">Could not load bars: {series.error.message}</p>
+        {series.error || caps.error ? (
+          <p className="text-sm text-bad">
+            Could not load bars: {(series.error ?? caps.error)?.message}
+          </p>
         ) : !series.data ? (
           <p className="text-sm text-muted-foreground">Loading…</p>
-        ) : series.data.bars.length === 0 ? (
+        ) : bars.length === 0 ? (
           <p className="py-16 text-center text-sm text-muted-foreground">
             No {tf} bars stored yet. Use “Fetch latest” to download closed bars from the venue.
           </p>
         ) : (
           <div className="space-y-3">
-            <ErrorBoundary key={tf} label="Chart">
-              <PriceChart bars={series.data.bars} />
+            {isRial && (
+              <p className="text-xs text-muted-foreground">
+                Prices in {unit === "IRR" ? "rials (IRR, as published)" : "tomans (IRR ÷ 10)"}
+                {adjust ? ", adjusted for corporate actions" : ", unadjusted"}.
+              </p>
+            )}
+            <ErrorBoundary key={`${tf}-${adjust}-${unit}`} label="Chart">
+              <PriceChart bars={bars} />
             </ErrorBoundary>
-            <DataStatus s={series.data} />
+            <DataStatus s={series.data} session={session} />
           </div>
         )}
       </Card>
+
+      {caps.data?.disclosures && <DisclosuresPanel id={id} />}
     </div>
   );
 }

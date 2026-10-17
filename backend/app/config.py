@@ -30,6 +30,9 @@ class Settings(BaseSettings):
     crypto_venues: list[str] = Field(["kucoin", "kucoin-futures"], alias="FORSYN_CRYPTO_VENUES")
     # Optional outbound proxy for market-data requests: http://host:port or socks5://host:port.
     marketdata_proxy: SecretStr | None = Field(None, alias="FORSYN_MARKETDATA_PROXY")
+    # Iranian markets (TSETMC, Codal). Separate proxy: these sites may need *no* VPN.
+    iran_markets: bool = Field(True, alias="FORSYN_IRAN_MARKETS")
+    iran_proxy: SecretStr | None = Field(None, alias="FORSYN_IRAN_PROXY")
 
 
 @lru_cache

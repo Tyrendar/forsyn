@@ -1,7 +1,7 @@
 """Instrument sync, bar ingestion and freshness reporting."""
 
 import logging
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import func, select
@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 
 from app.marketdata import quality
 from app.marketdata.types import AdapterError, MarketDataAdapter, RawBar, Timeframe, utc
-from app.models import Bar, DataFetch, Instrument, Venue
+from app.models import Bar, CorporateAction, DataFetch, Instrument, TradingDay, Venue
 
 log = logging.getLogger(__name__)
 
@@ -40,9 +40,9 @@ def sync_instruments(session: Session, venue: Venue, adapter: MarketDataAdapter)
     for s in specs:
         seen.add(s.external_id)
         fields = dict(
-            symbol=s.symbol, name=s.name, asset_class=s.asset_class,
+            symbol=s.symbol, name=s.name, name_fa=s.name_fa, asset_class=s.asset_class,
             instrument_type=s.instrument_type, base_currency=s.base_currency,
-            quote_currency=s.quote_currency, is_active=s.active,
+            quote_currency=s.quote_currency, is_active=s.active, isin=s.isin,
         )  # fmt: skip
         inst = existing.get(s.external_id)
         if inst is None:
@@ -61,19 +61,13 @@ def sync_instruments(session: Session, venue: Venue, adapter: MarketDataAdapter)
     return SyncResult(venue.code, len(specs), created, updated, deactivated)
 
 
-def _upsert_bars(session: Session, rows: list[dict]) -> None:
-    if not rows:
-        return
-    dialect = session.get_bind().dialect.name
-    insert = pg_insert if dialect == "postgresql" else sqlite_insert
-    stmt = insert(Bar).values(rows)
-    cols = ("open", "high", "low", "close", "volume", "source", "retrieved_at")
-    session.execute(
-        stmt.on_conflict_do_update(
-            index_elements=["instrument_id", "timeframe", "ts"],
-            set_={c: stmt.excluded[c] for c in cols},
-        )
-    )
+def upsert(session: Session, model, rows: list[dict], keys: list[str]) -> None:
+    """Insert or update rows on conflict of `keys` (PostgreSQL and SQLite)."""
+    insert = pg_insert if session.get_bind().dialect.name == "postgresql" else sqlite_insert
+    for i in range(0, len(rows), 500):  # stay below driver bind-parameter limits
+        stmt = insert(model).values(rows[i : i + 500])
+        update = {c: stmt.excluded[c] for c in rows[0] if c not in keys}
+        session.execute(stmt.on_conflict_do_update(index_elements=keys, set_=update))
 
 
 def last_bar_ts(session: Session, instrument_id: int, tf: Timeframe) -> datetime | None:
@@ -92,6 +86,8 @@ class FetchReport:
     incomplete_dropped: int = 0
     invalid: list[str] = field(default_factory=list)
     duplicates: int = 0
+    no_trade: int = 0
+    corporate_actions: int = 0
     error_kind: str | None = None
     error: str | None = None
 
@@ -102,42 +98,64 @@ def refresh_bars(
     tf: Timeframe,
     adapter: MarketDataAdapter,
     now: datetime | None = None,
+    full: bool = False,
 ) -> FetchReport:
-    """Fetch new closed bars after the last stored one (or a bounded backfill) and store them."""
+    """Fetch closed bars after the last stored one and store them.
+
+    `full` re-fetches from the start (full-history sources) or the backfill window (paged
+    sources) and upserts: it fills holes left by an earlier degraded response, and never
+    deletes stored bars.
+
+    Paged sources start with a bounded backfill; full-history sources return everything in one
+    request. Corporate actions are refreshed alongside daily bars when the source has them.
+    """
     now = now or datetime.now(UTC)
     step = timedelta(seconds=tf.seconds)
-    target = quality.last_closed_open(tf, now)
-    last = last_bar_ts(session, instrument.id, tf)
-    since = last + step if last else target - step * (BACKFILL - 1)
+    last = None if full else last_bar_ts(session, instrument.id, tf)
     report = FetchReport(status="ok", source=adapter.source)
     started = datetime.now(UTC)
 
+    def store(batch: list[RawBar]) -> None:
+        report.received += len(batch)
+        checked = quality.check_bars(batch, tf, now)
+        report.incomplete_dropped += checked.incomplete
+        report.invalid += checked.invalid
+        report.duplicates += checked.duplicates
+        report.no_trade += checked.no_trade
+        retrieved = datetime.now(UTC)
+        rows = [
+            dict(
+                instrument_id=instrument.id, timeframe=tf.value, ts=b.ts, open=b.open,
+                high=b.high, low=b.low, close=b.close, volume=b.volume,
+                official_close=b.official_close, turnover=b.turnover, trades=b.trades,
+                ref_price=b.ref_price,
+                source=adapter.source, retrieved_at=retrieved,
+            )
+            for b in checked.valid
+        ]  # fmt: skip
+        if rows:
+            upsert(session, Bar, rows, ["instrument_id", "timeframe", "ts"])
+        session.commit()
+        report.stored += len(rows)
+
     try:
-        while since <= target and report.received < MAX_BARS:
-            batch: list[RawBar] = adapter.fetch_bars(instrument.symbol, tf, since, PAGE)
-            batch = [b for b in batch if b.ts >= since]  # ignore anything before the cursor
-            if not batch:
-                break
-            report.received += len(batch)
-            checked = quality.check_bars(batch, tf, now)
-            report.incomplete_dropped += checked.incomplete
-            report.invalid += checked.invalid
-            report.duplicates += checked.duplicates
-            retrieved = datetime.now(UTC)
-            _upsert_bars(
-                session,
-                [
-                    dict(
-                        instrument_id=instrument.id, timeframe=tf.value, ts=b.ts, open=b.open,
-                        high=b.high, low=b.low, close=b.close, volume=b.volume,
-                        source=adapter.source, retrieved_at=retrieved,
-                    )
-                    for b in checked.valid
-                ],
-            )  # fmt: skip
-            session.commit()
-            report.stored += len(checked.valid)
-            since = max(b.ts for b in batch) + step
+        if adapter.full_history:
+            since = last + step if last else None
+            store(adapter.fetch_bars(instrument.external_id, instrument.symbol, tf, since, 0))
+        else:
+            target = quality.last_closed_open(tf, now)
+            since = last + step if last else target - step * (BACKFILL - 1)
+            while since <= target and report.received < MAX_BARS:
+                batch = adapter.fetch_bars(
+                    instrument.external_id, instrument.symbol, tf, since, PAGE
+                )
+                batch = [b for b in batch if b.ts >= since]  # ignore anything before the cursor
+                if not batch:
+                    break
+                store(batch)
+                since = max(b.ts for b in batch) + step
+        if tf == Timeframe.D1:
+            report.corporate_actions = sync_corporate_actions(session, instrument, adapter)
     except AdapterError as exc:
         session.rollback()
         report.status = "partial" if report.stored else "error"
@@ -155,3 +173,34 @@ def refresh_bars(
     )  # fmt: skip
     session.commit()
     return report
+
+
+def sync_corporate_actions(
+    session: Session, instrument: Instrument, adapter: MarketDataAdapter
+) -> int:
+    actions = adapter.fetch_corporate_actions(instrument.external_id)
+    if actions:
+        now = datetime.now(UTC)
+        rows = [
+            dict(instrument_id=instrument.id, source=adapter.source, retrieved_at=now, **asdict(a))
+            for a in actions
+        ]
+        upsert(session, CorporateAction, rows, ["instrument_id", "kind", "ex_date"])
+        session.commit()
+    return len(actions)
+
+
+def sync_calendar(session: Session, calendar: str, days: list, source: str) -> int:
+    rows = [dict(calendar=calendar, day=d, source=source) for d in days]
+    if rows:
+        upsert(session, TradingDay, rows, ["calendar", "day"])
+        session.commit()
+    return len(rows)
+
+
+def trading_days(session: Session, calendar: str) -> list:
+    return list(
+        session.scalars(
+            select(TradingDay.day).where(TradingDay.calendar == calendar).order_by(TradingDay.day)
+        )
+    )
