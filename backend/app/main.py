@@ -6,7 +6,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy.exc import OperationalError
 
 from app import __version__
-from app.api import analysis, disclosures, health, instruments, marketdata
+from app.api import analysis, disclosures, health, instruments, marketdata, quant
 from app.config import get_settings
 from app.logging_setup import configure_logging
 
@@ -34,6 +34,7 @@ def create_app() -> FastAPI:
     app.include_router(marketdata.router, prefix="/api")
     app.include_router(disclosures.router, prefix="/api")
     app.include_router(analysis.router, prefix="/api")
+    app.include_router(quant.router, prefix="/api")
     log.info("Forsyn API %s started (env=%s)", __version__, settings.env)
     return app
 

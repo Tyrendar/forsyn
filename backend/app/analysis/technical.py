@@ -28,7 +28,7 @@ def _num(x) -> float | None:
     return float(x) if x is not None and np.isfinite(x) else None
 
 
-def _benchmark(
+def benchmark_frame(
     session: Session, inst: Instrument, tf: Timeframe
 ) -> tuple[pd.DataFrame | None, str]:
     spec = BENCHMARKS.get(inst.venue.code)
@@ -163,7 +163,7 @@ def technical_report(
             "note": "Spread/order-book data not available from these sources.",
         }  # fmt: skip
 
-    bench_df, bench_info = _benchmark(session, inst, tf)
+    bench_df, bench_info = benchmark_frame(session, inst, tf)
     rs = None
     if bench_df is not None:
         rs = {"benchmark": bench_info, "excess_return_pct": st.relative_strength(df, bench_df)}

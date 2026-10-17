@@ -1,6 +1,6 @@
 # Project status
 
-_Last updated: 2026-10-17 · Current milestone: **5 — Technical analysis (complete, not yet committed)**_
+_Last updated: 2026-10-17 · Current milestone: **6 — Quant engine and backtesting (complete, not yet committed)**_
 
 ## Confirmed requirements (from discovery, 2026-10-17)
 
@@ -23,8 +23,8 @@ _Last updated: 2026-10-17 · Current milestone: **5 — Technical analysis (comp
 | 3 | Iranian markets: TSETMC, Codal | ✅ done |
 | 4 | Other adapters: intl equities, gold, forex | ✅ done |
 | 5 | Technical analysis | ✅ done |
-| 6 | Quant engine and backtesting | next |
-| 7 | LLM infrastructure | — |
+| 6 | Quant engine and backtesting | ✅ done |
+| 7 | LLM infrastructure | next |
 | 8 | Specialist agents | — |
 | 9 | Investment board | — |
 | 10 | Trade planning and risk gate | — |
@@ -321,9 +321,85 @@ gold. USD/IRR: free market via TGJU.
 - Analysis is computed on demand and not stored. Persisted, reproducible analysis runs come with
   the workflow layer (M7).
 
+## Milestone 6: Quantitative engine and backtesting
+
+**Built**
+- `app/quant/stats.py`: return distribution, drawdown (depth, peak/trough/recovery, longest
+  duration), Sharpe with the Lo (2002) standard error and 95% CI, historical and Gaussian
+  VaR/ES, annualized return (only for >= 3 months of data), beta/correlation, correlation
+  matrix (min 30 overlaps), moving-block bootstrap CIs (seeded, reproducible).
+- `app/quant/backtest.py`: next-bar execution (signal at close t -> open t+1). Overnight gaps
+  accrue to the old position. Per-leg costs (fee, half spread, slippage, sell-side extra),
+  constant funding for perpetuals, a short-selling policy, and no fills on locked sessions
+  (retried next bar). Long->short flips attribute each leg's cost to the right trade.
+- Strategies: buy-and-hold, SMA cross (long-only or long/short), Donchian, RSI reversion.
+  Walk-forward: 4 rolling folds, best in-sample Sharpe chosen from a grid that varies only
+  numeric parameters (the user's mode is kept), then stitched out-of-sample results, IS vs OOS
+  comparison and parameter stability. Regime breakdown labels bull/bear and high/low volatility
+  using only past data, with warm-up bars excluded.
+- Warnings: costs are assumptions, past != future, fewer than 30 trades, Sharpe CI includes
+  zero, OOS < 1/2 IS (likely overfitting), blocked executions, IRR nominal returns.
+- `app/quant/presets.py`: per-venue cost presets and constraints, labelled as assumptions.
+  - Crypto spot 10 bps fee. Perpetuals 6 bps plus 3 bps/day funding, shortable.
+  - TSE/IFB: buy ~0.37%, sell ~0.88% incl. tax, long-only, locked sessions not filled.
+  - US stocks/ETFs: commission-free. FX: ~1 pip, shortable. Futures: rolls not modelled.
+  - TGJU: reference quotes, flagged as not executable.
+- Persistence: `backtests` table (migration `0005`) holds params, costs, constraints, adjusted
+  flag, data range, bars, code version (git SHA, "+dirty") and the full result.
+- API: `/api/backtest/strategies`, `/api/instruments/{id}/backtest/defaults`,
+  `POST/GET /api/backtests`, `/api/backtests/{id}`, `/api/instruments/{id}/analysis/quant`,
+  `POST /api/analysis/correlation`. Results are strict JSON (no NaN/inf).
+- UI: Backtest page (form with editable assumptions; results with warnings first, metrics vs
+  buy-and-hold with CIs, log-scale equity chart, walk-forward, regimes, trades,
+  reproducibility, past runs) and a risk card on the instrument page.
+
+**Validation (executed 2026-10-17)**
+- Hand-computed: a 4-bar P&L with next-bar execution and costs, trade attribution, sell-tax
+  and flip costs, short P&L, funding per day, drawdown depth and duration, Sharpe and its SE
+  (closed form).
+- Properties: the future doesn't alter the past (all strategies), the last signal is never
+  executed, costs reduce equity monotonically, trade returns compound to total equity, a zero-
+  drift random walk shows no significant edge, and Gaussian VaR99 ~ 2.326 sigma.
+- Backend: 119 passed, 5 skipped (live) on **SQLite and PostgreSQL**; live 5/5. Frontend: 21
+  passed; `tsc` clean; build OK.
+- Real data (Postgres):
+  - **SPY buy-and-hold 1993-2026: CAGR 10.8%, max DD 55.2%, vol 18.5%**, all matching
+    published SPY figures.
+  - SMA 50/200 on SPY: DD 33.7% vs 55.2%, CAGR 9.5% vs 10.8%.
+  - BTC and EUR/USD SMA strategies: flagged "no evidence of an edge" and "likely overfitting"
+    (OOS Sharpe 0.06 vs IS 0.87 for BTC).
+  - Foolad Donchian: 60 trades, 14 executions blocked on locked sessions, about 2% round-trip
+    costs.
+  - Browser checked; console clean after reload.
+
+**Bugs found and fixed during M6**
+- Bar spacing in days assumed nanosecond timestamps, but pandas 3 uses microseconds, so funding
+  was understated 1000x.
+- A Sharpe of about 1e17 on a constant series (float-noise variance); now undefined.
+- Drawdown duration used an undefined variable.
+- Regime labels assigned "bear" before SMA200 existed.
+- Long->short flip costs were all charged to the closing trade.
+- Walk-forward silently replaced the user's long_short mode with long_only.
+- Buy-and-hold produced meaningless trade warnings and a walk-forward.
+- The IRR nominal-returns caveat was buried in the notes.
+
+**Limitations**
+- Single-instrument backtests; portfolio exposure and position sizing come in M10/M11 (risk
+  limits are still unconfigured by design).
+- Constant cost and funding assumptions; no historical funding, borrow fees or order-book
+  impact. Futures rolls aren't modelled.
+- No survivorship-bias control: the instrument universe is today's listings, and delisted names
+  are only as complete as stored history.
+- Walk-forward picks parameters by in-sample Sharpe from small fixed grids, so it's still
+  exposed to multiple-testing bias. Report its OOS figures, not the best in-sample run.
+- IRR results are nominal; no inflation or USD/IRR deflation built in yet.
+- Backtests run synchronously (bounded to 20k bars). A job queue comes with M7.
+
 ## Next step
 
-Milestone 6: quantitative engine. Returns and distributions, volatility, correlation, drawdowns,
-VaR/expected shortfall, position-sizing maths, an event-driven backtester with fees, spreads,
-slippage and funding (no look-ahead, next-bar execution), benchmark comparison, walk-forward and
-out-of-sample validation, and regime robustness checks. Report sample sizes and uncertainty.
+Milestone 7: LLM infrastructure. Verify current free-tier providers and models (Groq, Gemini,
+OpenRouter free models, Cloudflare Workers AI, NVIDIA NIM, local Ollama) from this machine, a
+common provider interface, free-only enforcement, shared quota and rate-limit budgets, retries
+with backoff/jitter and Retry-After, circuit breakers, structured outputs validated with
+Pydantic, durable workflow/task state with resumption, and usage/latency/failure observability.
+This needs at least one free API key from the user.

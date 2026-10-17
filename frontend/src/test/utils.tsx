@@ -6,7 +6,7 @@ import { vi } from "vitest";
 
 /** Stub global fetch with a handler mapping URL -> [status, body]. */
 export function mockFetch(handler: (url: string) => [number, unknown]) {
-  const fn = vi.fn(async (input: RequestInfo | URL) => {
+  const fn = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {
     const [status, body] = handler(String(input));
     return new Response(JSON.stringify(body), {
       status,

@@ -4,6 +4,7 @@ from datetime import date, datetime
 from enum import StrEnum
 
 from sqlalchemy import (
+    JSON,
     Boolean,
     Date,
     DateTime,
@@ -15,6 +16,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     event,
+    func,
     true,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -209,3 +211,26 @@ class Disclosure(Base):
     url: Mapped[str | None] = mapped_column(String(512))
     excel_url: Mapped[str | None] = mapped_column(String(512))
     retrieved_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class BacktestRun(Base):
+    """A stored backtest with every input needed to reproduce it."""
+
+    __tablename__ = "backtests"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    instrument_id: Mapped[int] = mapped_column(
+        ForeignKey("instruments.id", ondelete="CASCADE"), index=True
+    )
+    timeframe: Mapped[str] = mapped_column(String(8))
+    strategy: Mapped[str] = mapped_column(String(32))
+    params: Mapped[dict] = mapped_column(JSON)
+    costs: Mapped[dict] = mapped_column(JSON)
+    constraints: Mapped[dict] = mapped_column(JSON)
+    adjusted: Mapped[bool] = mapped_column(Boolean)
+    data_start: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    data_end: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    bars: Mapped[int] = mapped_column(Integer)
+    code_version: Mapped[str | None] = mapped_column(String(64))
+    result: Mapped[dict] = mapped_column(JSON)  # metrics, benchmark, regimes, walk-forward, ...
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

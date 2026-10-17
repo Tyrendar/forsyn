@@ -208,6 +208,109 @@ export interface Mtf {
   timeframes: { timeframe: Timeframe; trend: StateOut | null; bars: number; freshness: string }[];
 }
 
+export interface CostsIn {
+  fee_bps: number;
+  spread_bps: number;
+  slippage_bps: number;
+  funding_bps_per_day: number;
+  sell_extra_bps: number;
+}
+
+export interface StrategyInfo {
+  name: string;
+  description: string;
+  defaults: Record<string, number | string>;
+  grid: Record<string, number | string>[];
+}
+
+export interface BacktestDefaults {
+  costs: CostsIn;
+  constraints: { allow_short: boolean; skip_locked: boolean };
+  notes: string[];
+}
+
+export interface SharpeOut {
+  value: number | null;
+  std_error: number | null;
+  ci95: [number, number] | null;
+  n: number;
+}
+
+export interface BtMetrics {
+  total_return: number;
+  cagr: number | null;
+  volatility: number | null;
+  sharpe: SharpeOut;
+  mean_return_annualized_ci95: [number, number] | null;
+  max_drawdown: number;
+  longest_drawdown_days: number;
+  trades_closed: number;
+  trades_open: number;
+  win_rate: number | null;
+  payoff_ratio: number | null;
+  expectancy_per_trade: number | null;
+  profit_factor: number | null;
+  exposure: number;
+  turnover: number;
+  costs_paid: number;
+  blocked_executions: number;
+  bars: number;
+}
+
+export interface BacktestSummary {
+  id: number;
+  instrument_id: number;
+  timeframe: Timeframe;
+  strategy: string;
+  params: Record<string, number | string>;
+  costs: CostsIn;
+  constraints: { allow_short: boolean; skip_locked: boolean };
+  adjusted: boolean;
+  data_start: string;
+  data_end: string;
+  bars: number;
+  code_version: string | null;
+  created_at: string | null;
+  total_return?: number;
+  sharpe?: number | null;
+  max_drawdown?: number;
+  trades_closed?: number;
+}
+
+export interface Backtest extends BacktestSummary {
+  metrics: BtMetrics;
+  benchmark: BtMetrics;
+  regimes: { regime: string; bars: number; share: number; mean_return_annualized: number | null; sharpe: number | null }[];
+  walk_forward: {
+    folds: { fold: number; train: [string, string]; test: [string, string]; params: Record<string, unknown>;
+             in_sample_sharpe: number | null; out_of_sample_sharpe: number | null; out_of_sample_return: number }[];
+    out_of_sample?: { bars: number; total_return: number; sharpe: SharpeOut; max_drawdown: number };
+    mean_in_sample_sharpe?: number | null;
+    param_stability?: boolean;
+    reason?: string;
+  } | null;
+  trades: { side: string; entry_ts: string; entry_price: number; exit_ts: string | null;
+            exit_price: number | null; net_return: number | null; bars: number }[];
+  equity: { t: number; strategy: number; benchmark: number }[];
+  warnings: string[];
+  notes: string[];
+  periods_per_year: number | null;
+}
+
+export interface QuantStats {
+  bars: number;
+  periods_per_year?: number | null;
+  annualized_return?: number | null;
+  volatility?: number | null;
+  sharpe?: SharpeOut;
+  mean_return_annualized_ci95?: [number, number] | null;
+  drawdown?: { max_drawdown: number; peak: string | null; trough: string | null; recovery: string | null; longest_days: number };
+  tail_risk?: { level: number; var_historical: number | null; es_historical: number | null; var_normal: number | null; n: number; tail_obs: number }[];
+  beta?: { benchmark: string | null; beta?: number | null; correlation?: number | null; n?: number; reason?: string };
+  distribution?: { n: number; skew: number; excess_kurtosis: number };
+  warnings: string[];
+}
+
 export class ApiError extends Error {
   constructor(
     public status: number,
@@ -236,6 +339,25 @@ async function request<T>(
   return res.json() as Promise<T>;
 }
 
+async function post<T>(path: string, body: unknown): Promise<T> {
+  const res = await fetch(`/api${path}`, {
+    method: "POST",
+    headers: { Accept: "application/json", "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) {
+    const data = await res.json().catch(() => null);
+    const detail =
+      typeof data?.detail === "string"
+        ? data.detail
+        : Array.isArray(data?.detail)
+          ? data.detail.map((d: { msg?: string }) => d.msg).join("; ")
+          : res.statusText;
+    throw new ApiError(res.status, `${detail} (HTTP ${res.status})`);
+  }
+  return res.json() as Promise<T>;
+}
+
 const get = <T>(path: string, params?: Record<string, string | undefined>) =>
   request<T>("GET", path, params);
 
@@ -250,6 +372,21 @@ export const api = {
       adjusted: String(adjusted),
       window: String(window),
     }),
+  quant: (id: number, timeframe: Timeframe) =>
+    get<QuantStats>(`/instruments/${id}/analysis/quant`, { timeframe }),
+  strategies: () => get<StrategyInfo[]>("/backtest/strategies"),
+  backtestDefaults: (id: number) => get<BacktestDefaults>(`/instruments/${id}/backtest/defaults`),
+  backtests: (id: number) => get<BacktestSummary[]>("/backtests", { instrument_id: String(id) }),
+  backtest: (id: number) => get<Backtest>(`/backtests/${id}`),
+  runBacktest: (body: {
+    instrument_id: number;
+    timeframe: Timeframe;
+    strategy: string;
+    params: Record<string, number | string>;
+    costs: CostsIn;
+    allow_short: boolean;
+    walk_forward: boolean;
+  }) => post<Backtest>("/backtests", body),
   mtf: (id: number) => get<Mtf>(`/instruments/${id}/analysis/mtf`),
   capabilities: (id: number) => get<Capabilities>(`/instruments/${id}/capabilities`),
   bars: (id: number, timeframe: Timeframe, adjusted = false) =>

@@ -7,6 +7,9 @@ import { InstrumentsPage } from "@/pages/InstrumentsPage";
 import { SourcesPage } from "@/pages/SourcesPage";
 
 // Code-split: the charting library is only downloaded when a chart page is opened.
+const BacktestPage = lazy(() =>
+  import("@/pages/BacktestPage").then((m) => ({ default: m.BacktestPage })),
+);
 const InstrumentDetailPage = lazy(() =>
   import("@/pages/InstrumentDetailPage").then((m) => ({ default: m.InstrumentDetailPage })),
 );
@@ -59,6 +62,7 @@ export function App() {
         <Route index element={<DashboardPage />} />
         <Route path="instruments" element={<InstrumentsPage />} />
         <Route path="instruments/:id" element={<InstrumentDetailPage />} />
+        <Route path="instruments/:id/backtest" element={<BacktestPage />} />
         <Route path="sources" element={<SourcesPage />} />
         <Route path="*" element={<p className="text-sm">Page not found.</p>} />
       </Route>

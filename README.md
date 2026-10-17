@@ -105,6 +105,19 @@ Conventions: EMA seeded with an SMA; RSI/ATR/ADX use Wilder smoothing; Bollinger
 standard deviation. Indicators run over the full stored history, on adjusted prices where
 available, and never interpolate gaps. Volatility is annualized from the market's schedule.
 
+## Quantitative analysis and backtesting
+
+- Each instrument page shows historical risk/return for buy-and-hold: annualized return,
+  volatility, Sharpe with a 95% interval, max drawdown, VaR/ES (95/99%), skew/kurtosis, and
+  beta vs benchmark. `POST /api/analysis/correlation` gives a correlation matrix.
+- **Backtest** page (`/instruments/{id}/backtest`): buy-and-hold, SMA cross, Donchian breakout
+  and RSI mean reversion. A signal at bar t's close executes at bar t+1's open. Fees, spread,
+  slippage, sell-side tax and funding are **editable assumptions** (per-venue presets). Short
+  selling and fills on limit-locked TSE sessions follow instrument rules. Results include
+  bootstrap and Sharpe confidence intervals, walk-forward out-of-sample tests, regime breakdowns
+  and warnings. Every run is stored with its inputs, data range and code version.
+- Backtests describe the past under stated assumptions. They are not forecasts.
+
 ## Data integrity rules
 
 No fabricated market data. All data is labeled with its source and retrieval time, and

@@ -290,7 +290,10 @@ describe("Technical analysis panel", () => {
       return [404, { detail: "Not found" }];
     });
     renderWithProviders(<App />, "/instruments/7");
-    expect(await screen.findByRole("alert")).toHaveTextContent("Technical analysis failed to render");
+    await waitFor(() => expect(screen.getAllByRole("alert")).toHaveLength(2));
+    const alerts = screen.getAllByRole("alert").map((a) => a.textContent);
+    expect(alerts.some((t) => t?.startsWith("Technical analysis failed to render"))).toBe(true);
+    expect(alerts.some((t) => t?.startsWith("Risk statistics failed to render"))).toBe(true);
     expect(screen.getByTestId("price-chart")).toBeInTheDocument();
   });
 });

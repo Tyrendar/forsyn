@@ -1,9 +1,10 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
-import { useParams } from "react-router";
+import { Link, useParams } from "react-router";
 import { DisclosuresPanel } from "@/components/DisclosuresPanel";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { type ChartLevel, type ChartMarker, type Overlay, PriceChart } from "@/components/PriceChart";
+import { QuantPanel } from "@/components/QuantPanel";
 import { TechnicalPanel } from "@/components/TechnicalPanel";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -179,6 +180,11 @@ export function InstrumentDetailPage() {
     enabled: hasBars,
   });
   const mtf = useQuery({ queryKey: ["mtf", id], queryFn: () => api.mtf(id), enabled: hasBars });
+  const quant = useQuery({
+    queryKey: ["quant", id, tf],
+    queryFn: () => api.quant(id, tf),
+    enabled: hasBars,
+  });
   const [show, setShow] = useState({ ma: true, bb: false, levels: true, breakouts: true, rsi: true });
 
   const div = isRial ? unitDivisor(unit) : 1;
@@ -359,6 +365,17 @@ export function InstrumentDetailPage() {
         <ErrorBoundary key={`ta-${tf}-${adjust}`} label="Technical analysis">
           <TechnicalPanel t={t} mtf={mtf.data} scale={div} />
         </ErrorBoundary>
+      )}
+
+      {quant.data && (
+        <ErrorBoundary key={`q-${tf}`} label="Risk statistics">
+          <QuantPanel q={quant.data} />
+        </ErrorBoundary>
+      )}
+      {hasBars && (
+        <Link to={`/instruments/${id}/backtest`} className="inline-block text-sm text-primary underline">
+          Backtest a strategy on this instrument →
+        </Link>
       )}
 
       {caps.data?.disclosures && <DisclosuresPanel id={id} />}
