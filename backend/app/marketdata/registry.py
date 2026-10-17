@@ -8,23 +8,34 @@ from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.marketdata.ccxt_adapter import CcxtAdapter
+from app.marketdata.tgju import TgjuAdapter
 from app.marketdata.tsetmc import CALENDAR as XTEH
 from app.marketdata.tsetmc import TsetmcAdapter, TsetmcClient
 from app.marketdata.types import MarketDataAdapter
+from app.marketdata.yahoo import YahooAdapter, YahooClient
 from app.models import Venue
 
 SPOT, SWAP = frozenset({"spot"}), frozenset({"swap"})
+TSETMC_NOTES = (
+    "Daily bars keyed by Tehran trading date; close is the last trade price, the exchange's "
+    "official closing price is kept separately.",
+    "Days without trades are not stored; gaps are trading days without trades.",
+)
 
 
 @dataclass(frozen=True)
 class VenueDef:
     name: str
-    kind: str  # ccxt | tsetmc
+    kind: str  # ccxt | tsetmc | yahoo | tgju
     note: str
     country: str | None = None
     timezone: str = "UTC"
     calendar: str | None = None  # None = trades 24/7
     adjustable: bool = False  # corporate-action adjusted prices available
+    adjustment: str | None = None  # inferred (reference-price method) | dividends
+    continuous: bool = False  # trades 24/7 (gaps/freshness without a calendar)
+    full_universe: bool = True  # sync lists every instrument (missing ones = delisted)
+    notes: tuple[str, ...] = ()  # shown with every series from this source
     disclosures: bool = False  # Codal disclosures available
     ccxt_id: str = ""
     probe_symbol: str = "BTC/USDT"
@@ -36,7 +47,12 @@ class VenueDef:
 VENUES: dict[str, VenueDef] = {
     # CCXT's kucoin class also lists perpetuals; they are imported via kucoin-futures only.
     "kucoin": VenueDef(
-        "KuCoin", "ccxt", "spot, public endpoints", ccxt_id="kucoin", market_types=SPOT
+        "KuCoin",
+        "ccxt",
+        "spot, public endpoints",
+        ccxt_id="kucoin",
+        market_types=SPOT,
+        continuous=True,
     ),
     "kucoin-futures": VenueDef(
         "KuCoin Futures",
@@ -45,9 +61,12 @@ VENUES: dict[str, VenueDef] = {
         ccxt_id="kucoinfutures",
         probe_symbol="BTC/USDT:USDT",
         market_types=SWAP,
+        continuous=True,
     ),
-    "bitget": VenueDef("Bitget", "ccxt", "spot + perpetuals, public", ccxt_id="bitget"),
-    "gate": VenueDef("Gate", "ccxt", "spot + perpetuals, public", ccxt_id="gate"),
+    "bitget": VenueDef(
+        "Bitget", "ccxt", "spot + perpetuals, public", ccxt_id="bitget", continuous=True
+    ),
+    "gate": VenueDef("Gate", "ccxt", "spot + perpetuals, public", ccxt_id="gate", continuous=True),
     "TSE": VenueDef(
         "Tehran Stock Exchange",
         "tsetmc",
@@ -56,7 +75,9 @@ VENUES: dict[str, VenueDef] = {
         timezone="Asia/Tehran",
         calendar=XTEH,
         adjustable=True,
+        adjustment="inferred",
         disclosures=True,
+        notes=TSETMC_NOTES,
     ),
     "IFB": VenueDef(
         "Iran Fara Bourse",
@@ -66,7 +87,35 @@ VENUES: dict[str, VenueDef] = {
         timezone="Asia/Tehran",
         calendar=XTEH,
         adjustable=True,
+        adjustment="inferred",
         disclosures=True,
+        notes=TSETMC_NOTES,
+    ),
+    "yahoo": VenueDef(
+        "Yahoo Finance",
+        "yahoo",
+        "stocks, ETFs, FX, metal futures; unofficial keyless API, personal use",
+        adjustable=True,
+        adjustment="dividends",
+        full_universe=False,
+        notes=(
+            "Unofficial Yahoo Finance API: data may be delayed and the service can change.",
+            "Prices are split-adjusted by Yahoo; 'Adjusted' additionally adjusts for dividends.",
+            "Daily bars keyed by local trading date; hourly bars by UTC open time.",
+        ),
+    ),
+    "tgju": VenueDef(
+        "TGJU (Tehran market reference)",
+        "tgju",
+        "free-market USD/EUR in IRR, Emami coin, 18k gold, gold ounce reference",
+        country="IR",
+        timezone="Asia/Tehran",
+        full_universe=False,
+        notes=(
+            "Aggregated reference quotes published by TGJU, not executable prices at a venue.",
+            "Some days carry a single quote (high = low); range-based indicators treat them "
+            "with care.",
+        ),
     ),
 }
 
@@ -74,7 +123,8 @@ VENUES: dict[str, VenueDef] = {
 def enabled_venues() -> list[str]:
     s = get_settings()
     crypto = [c for c in s.crypto_venues if c in VENUES and VENUES[c].kind == "ccxt"]
-    return crypto + (["TSE", "IFB"] if s.iran_markets else [])
+    iran = ["TSE", "IFB", "tgju"] if s.iran_markets else []
+    return crypto + iran + (["yahoo"] if s.yahoo else [])
 
 
 @lru_cache
@@ -89,9 +139,16 @@ def get_adapter(code: str) -> MarketDataAdapter:
     if code not in enabled_venues():
         raise KeyError(code)
     d = VENUES[code]
+    s = get_settings()
     if d.kind == "tsetmc":
         return TsetmcAdapter(code, tsetmc_client())
-    proxy = get_settings().marketdata_proxy
+    if d.kind == "tgju":
+        return TgjuAdapter(s.iran_proxy.get_secret_value() if s.iran_proxy else None)
+    proxy = s.marketdata_proxy
+    if d.kind == "yahoo":
+        return YahooAdapter(
+            YahooClient(proxy.get_secret_value() if proxy else None), s.yahoo_symbols
+        )
     return CcxtAdapter(
         code, d.ccxt_id, d.probe_symbol, d.market_types,
         proxy.get_secret_value() if proxy else None,

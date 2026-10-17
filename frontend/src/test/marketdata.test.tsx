@@ -50,6 +50,7 @@ const series = (over: Partial<BarSeries> = {}): BarSeries => ({
   gap_basis: "continuous",
   adjusted: false,
   adjustments: [],
+  notes: [],
   ...over,
 });
 
@@ -57,8 +58,11 @@ const cryptoCaps: Capabilities = {
   timeframes: ["1h", "4h", "1d"],
   calendar: null,
   adjustable: false,
+  adjustment: null,
   disclosures: false,
   price_unit: "USDT",
+  exchange: null,
+  notes: [],
 };
 
 function routes(bars: BarSeries, refresh: [number, FetchReport] | null = null) {
@@ -78,7 +82,7 @@ describe("Instrument detail page", () => {
     renderWithProviders(<App />, "/instruments/7");
     expect(await screen.findByTestId("price-chart")).toHaveTextContent("2 bars");
     expect(screen.getByText(/source kucoin/)).toBeInTheDocument();
-    expect(screen.getByText("2026-10-16 00:00 UTC")).toBeInTheDocument();
+    expect(screen.getByText("2026-10-16")).toBeInTheDocument(); // daily bars show the date
     // crypto: no adjustment / rial toggles, no disclosures
     expect(screen.queryByRole("tablist", { name: "Price unit" })).toBeNull();
     expect(screen.queryByText(/Disclosures/)).toBeNull();
@@ -145,8 +149,11 @@ describe("Iranian instrument page", () => {
     timeframes: ["1d"],
     calendar: "XTEH",
     adjustable: true,
+    adjustment: "inferred",
     disclosures: true,
     price_unit: "IRR",
+    exchange: null,
+    notes: ["Days without trades are not stored."],
   };
   const iranSeries = series({
     sources: ["tsetmc"],
@@ -185,7 +192,7 @@ describe("Iranian instrument page", () => {
     const heading = await screen.findByRole("heading", { name: "فولاد" });
     expect(heading.closest("[dir]")).toHaveAttribute("dir", "rtl");
     expect(await screen.findByText(/1405\/07\/22 \(2026-10-14\)/)).toBeInTheDocument();
-    expect(screen.getByText(/2 trading day\(s\) without trades/)).toBeInTheDocument();
+    expect(screen.getByText(/2 trading day\(s\) without a stored bar/)).toBeInTheDocument();
     expect(screen.getByText(/price_adjustment 2026-08-03, share_change 2026-03-30/)).toBeInTheDocument();
     expect(screen.getByText(/1 session\(s\) missing in between/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Re-fetch all" })).toBeInTheDocument();
@@ -221,7 +228,50 @@ describe("Iranian instrument page", () => {
   });
 });
 
+describe("Vendor instrument (Yahoo)", () => {
+  it("shows source notes, exchange and unknown freshness honestly", async () => {
+    const sap: Instrument = { ...inst, id: 11, symbol: "SAP.DE", name: "SAP SE", exchange: "XETRA",
+      venue: { id: 3, code: "yahoo", name: "Yahoo Finance", country: null, timezone: "UTC" },
+      asset_class: "equity", instrument_type: "stock", quote_currency: "EUR", base_currency: null };
+    const caps: Capabilities = { timeframes: ["1h", "1d"], calendar: null, adjustable: true,
+      adjustment: "dividends", disclosures: false, price_unit: "EUR", exchange: "XETRA",
+      notes: ["Unofficial Yahoo Finance API: data may be delayed and the service can change."] };
+    const s = series({ sources: ["yahoo"], freshness: "unknown", gap_basis: "none",
+      notes: caps.notes, note: "Closed bars only. Freshness unknown: no trading calendar for this market." });
+    mockFetch((url) => {
+      if (url.startsWith("/api/health")) return [200, healthy];
+      if (url.endsWith("/capabilities")) return [200, caps];
+      if (url.includes("/bars")) return [200, s];
+      if (url.startsWith("/api/instruments/11")) return [200, sap];
+      return [404, { detail: "Not found" }];
+    });
+    renderWithProviders(<App />, "/instruments/11");
+    expect(await screen.findByText("freshness unknown")).toBeInTheDocument();
+    expect(screen.getByText(/Unofficial Yahoo Finance API/)).toBeInTheDocument();
+    expect(screen.getByText(/\(XETRA\)/)).toBeInTheDocument();
+    expect(screen.queryByRole("tablist", { name: "Price unit" })).toBeNull(); // EUR: no toman
+    expect(screen.getByRole("tablist", { name: "Price adjustment" })).toBeInTheDocument();
+  });
+});
+
 describe("Data sources page", () => {
+  it("adds a Yahoo symbol and links to it", async () => {
+    const fetchMock = mockFetch((url) => {
+      if (url.startsWith("/api/health")) return [200, healthy];
+      if (url.includes("/venues/yahoo/instruments"))
+        return [200, { ...inst, id: 12, symbol: "MSFT", name: "Microsoft Corporation" }];
+      return [200, [{ code: "yahoo", name: "Yahoo Finance", note: "n", enabled: true, instruments: 0 }]];
+    });
+    renderWithProviders(<App />, "/sources");
+    await userEvent.type(await screen.findByLabelText("Add yahoo symbol"), "MSFT");
+    await userEvent.click(screen.getByRole("button", { name: "Add" }));
+    const link = await screen.findByRole("link", { name: /Added MSFT/ });
+    expect(link).toHaveAttribute("href", "/instruments/12");
+    expect(fetchMock.mock.calls.map(([u]) => String(u))).toContain(
+      "/api/marketdata/venues/yahoo/instruments?symbol=MSFT",
+    );
+  });
+
   const venues: MarketVenue[] = [
     { code: "kucoin", name: "KuCoin", note: "spot", enabled: true, instruments: 0 },
     { code: "gate", name: "Gate", note: "spot", enabled: false, instruments: 0 },

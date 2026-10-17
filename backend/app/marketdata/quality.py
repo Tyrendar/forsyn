@@ -8,7 +8,7 @@ from typing import Literal
 
 from app.marketdata.types import RawBar, Timeframe
 
-Freshness = Literal["fresh", "stale", "missing"]
+Freshness = Literal["fresh", "stale", "missing", "unknown"]
 
 
 @dataclass
@@ -24,7 +24,7 @@ def is_closed(ts: datetime, tf: Timeframe, now: datetime) -> bool:
     return ts + timedelta(seconds=tf.seconds) <= now
 
 
-def invalid_reason(b: RawBar, tf: Timeframe) -> str | None:
+def invalid_reason(b: RawBar, tf: Timeframe, aligned: bool = True) -> str | None:
     prices = (b.open, b.high, b.low, b.close)
     if any(not math.isfinite(p) or p <= 0 for p in prices):
         return "non-positive or non-finite price"
@@ -32,12 +32,15 @@ def invalid_reason(b: RawBar, tf: Timeframe) -> str | None:
         return "high/low inconsistent with open/close"
     if b.volume is not None and (not math.isfinite(b.volume) or b.volume < 0):
         return "negative or non-finite volume"
-    if int(b.ts.timestamp()) % tf.seconds:
+    # Session markets: intraday bars follow the session grid (e.g. :30), but daily bars are
+    # always keyed by trading date at 00:00 UTC.
+    step = tf.seconds if aligned or tf == Timeframe.D1 else 60
+    if int(b.ts.timestamp()) % step:
         return "timestamp not aligned to timeframe"
     return None
 
 
-def check_bars(bars: list[RawBar], tf: Timeframe, now: datetime) -> BarCheck:
+def check_bars(bars: list[RawBar], tf: Timeframe, now: datetime, aligned: bool = True) -> BarCheck:
     """Split a provider batch into storable closed bars and reported problems."""
     out = BarCheck()
     seen: set[datetime] = set()
@@ -52,7 +55,7 @@ def check_bars(bars: list[RawBar], tf: Timeframe, now: datetime) -> BarCheck:
             # The source carries prices over on days without trades; storing them as a bar
             # would invent an observation.
             out.no_trade += 1
-        elif reason := invalid_reason(b, tf):
+        elif reason := invalid_reason(b, tf, aligned):
             out.invalid.append(f"{b.ts.isoformat()}: {reason}")
         else:
             out.valid.append(b)
@@ -170,4 +173,35 @@ def cumulative_factors(ts: list[datetime], adjustments: list[Adjustment]) -> lis
             f *= events[j].factor
             j -= 1
         out[i] = f
+    return out
+
+
+def session_intraday_freshness(
+    last_ts: datetime | None, days: list[date], now: datetime
+) -> tuple[Freshness, int]:
+    """Day-level freshness for intraday bars of session markets: fresh when the last bar falls
+    on or after the latest trading day before today (UTC)."""
+    if last_ts is None:
+        return "missing", 0
+    past = [d for d in days if d < now.date()]
+    behind = len(past) - bisect_right(past, last_ts.date())
+    return ("fresh" if behind == 0 else "stale"), behind
+
+
+def dividend_adjustments(
+    bars: list[tuple[datetime, float]], dividends: list[tuple[date, float]]
+) -> list[Adjustment]:
+    """Back-adjustment for cash dividends (CRSP/Yahoo method): at the ex-date, earlier prices
+    are multiplied by 1 - dividend / previous close. `bars` are (ts, close) sorted by ts."""
+    out = []
+    ts = [t for t, _ in bars]
+    for ex, amount in sorted(dividends):
+        i = bisect_left(ts, day_ts(ex))  # first bar on/after the ex-date
+        if i == 0 or i == len(ts) or amount <= 0:
+            continue
+        prev_ts, prev_close = bars[i - 1]
+        if prev_close <= amount:
+            continue  # implausible: the factor would be <= 0
+        f = 1 - amount / prev_close
+        out.append(Adjustment(prev_ts, ts[i], f, prev_close, prev_close - amount))
     return out

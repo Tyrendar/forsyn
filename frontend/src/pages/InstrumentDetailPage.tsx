@@ -37,21 +37,30 @@ function Toggle<T extends string>(props: {
   );
 }
 
-function DataStatus({ s, session }: { s: BarSeries; session: boolean }) {
-  const tone = { fresh: "text-ok", stale: "text-warn", missing: "text-muted-foreground" }[
-    s.freshness
-  ];
+function DataStatus({ s, session, jalali }: { s: BarSeries; session: boolean; jalali: boolean }) {
+  const tone = {
+    fresh: "text-ok",
+    stale: "text-warn",
+    missing: "text-muted-foreground",
+    unknown: "text-muted-foreground",
+  }[s.freshness];
   const missing = s.gaps.reduce((n, g) => n + g.missing, 0);
-  const lastBar = session
-    ? `${fmtJalaliDay(s.last_bar_open)} (${s.last_bar_open?.slice(0, 10) ?? "—"})`
-    : fmtUtc(s.last_bar_open);
+  const day = s.last_bar_open?.slice(0, 10) ?? "—";
+  const lastBar =
+    s.timeframe !== "1d"
+      ? fmtUtc(s.last_bar_open)
+      : jalali
+        ? `${fmtJalaliDay(s.last_bar_open)} (${day})`
+        : day;
   return (
     <div className="space-y-1 text-xs text-muted-foreground">
       <p>
         <span className={cn("font-medium", tone)}>
           {s.freshness === "stale"
             ? `Stale: ${s.bars_behind} ${session ? "trading day(s)" : "closed bar(s)"} not fetched`
-            : s.freshness}
+            : s.freshness === "unknown"
+              ? "freshness unknown"
+              : s.freshness}
         </span>
         {" · "}last bar <span className="num">{lastBar}</span> · retrieved{" "}
         {fmtUtc(s.last_retrieved_at)} · source {s.sources.join(", ") || "—"}
@@ -59,9 +68,16 @@ function DataStatus({ s, session }: { s: BarSeries; session: boolean }) {
       {missing > 0 && (
         <p className="text-warn">
           {s.gap_basis === "calendar"
-            ? `${missing} trading day(s) without trades (suspensions or no trades) in ${s.gaps.length} gap(s).`
+            ? `${missing} trading day(s) without a stored bar (no trades, suspension, or rejected source data) in ${s.gaps.length} gap(s).`
             : `${missing} bar(s) missing in ${s.gaps.length} gap(s).`}{" "}
           Gaps are left empty, not filled in.
+        </p>
+      )}
+      {Boolean(s.last_fetch?.invalid_rejected) && (
+        <p className="text-warn">
+          Last fetch rejected {s.last_fetch?.invalid_rejected} of {s.last_fetch?.received} source
+          row(s) as invalid (e.g. missing prices or close outside high/low). They are not stored or
+          repaired.
         </p>
       )}
       {s.last_fetch?.error && (
@@ -70,6 +86,13 @@ function DataStatus({ s, session }: { s: BarSeries; session: boolean }) {
         </p>
       )}
       <p>{s.note}</p>
+      {s.notes.length > 0 && (
+        <ul className="list-disc ps-4">
+          {s.notes.map((n) => (
+            <li key={n}>{n}</li>
+          ))}
+        </ul>
+      )}
       {s.adjustments.length > 0 && (
         <details>
           <summary className="cursor-pointer">
@@ -164,7 +187,8 @@ export function InstrumentDetailPage() {
           <h1 className="text-lg font-semibold">{i ? <bdi>{i.symbol}</bdi> : "Loading…"}</h1>
           {i && (
             <p className="text-sm text-muted-foreground">
-              {persian ? <bdi>{i.name_fa}</bdi> : i.name} · {i.venue.name} · {i.instrument_type}
+              {persian ? <bdi>{i.name_fa}</bdi> : i.name} · {i.venue.name}
+              {i.exchange && ` (${i.exchange})`} · {i.instrument_type}
               {i.isin && (
                 <>
                   {" · "}
@@ -258,7 +282,7 @@ export function InstrumentDetailPage() {
             <ErrorBoundary key={`${tf}-${adjust}-${unit}`} label="Chart">
               <PriceChart bars={bars} />
             </ErrorBoundary>
-            <DataStatus s={series.data} session={session} />
+            <DataStatus s={series.data} session={session} jalali={persian} />
           </div>
         )}
       </Card>

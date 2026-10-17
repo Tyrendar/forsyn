@@ -84,6 +84,9 @@ class Instrument(TimestampMixin, Base):
     quote_currency: Mapped[str] = mapped_column(String(16))  # currency prices are quoted in
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true())
     isin: Mapped[str | None] = mapped_column(String(16))
+    exchange: Mapped[str | None] = mapped_column(String(64))  # listing exchange, if not the venue
+    # Trading calendar for session markets; overrides the venue's (e.g. per Yahoo exchange).
+    calendar: Mapped[str | None] = mapped_column(String(16))
     # Normalized symbol + names (Persian letters unified, ZWNJ removed) for search.
     search_text: Mapped[str] = mapped_column(String(600), default="", server_default="")
 
@@ -168,6 +171,8 @@ class CorporateAction(Base):
     price_after: Mapped[float | None] = mapped_column(Double)
     shares_before: Mapped[float | None] = mapped_column(Double)
     shares_after: Mapped[float | None] = mapped_column(Double)
+    amount: Mapped[float | None] = mapped_column(Double)  # dividend per share (quote ccy)
+    ratio: Mapped[float | None] = mapped_column(Double)  # split: new shares per old share
     source: Mapped[str] = mapped_column(String(32))
     retrieved_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 

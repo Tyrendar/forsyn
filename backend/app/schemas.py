@@ -32,6 +32,7 @@ class InstrumentOut(BaseModel):
     base_currency: str | None
     quote_currency: str
     isin: str | None
+    exchange: str | None = None
     is_active: bool
     updated_at: datetime
 
@@ -84,8 +85,11 @@ class CapabilitiesOut(BaseModel):
     timeframes: list[str]
     calendar: str | None  # None = trades 24/7
     adjustable: bool
+    adjustment: str | None  # inferred | dividends
     disclosures: bool
     price_unit: str  # currency prices are quoted in
+    exchange: str | None
+    notes: list[str]  # data caveats for this source/instrument
 
 
 class FetchReportOut(BaseModel):
@@ -134,6 +138,8 @@ class LastFetchOut(BaseModel):
     status: str
     finished_at: datetime | None
     error: str | None
+    received: int = 0
+    invalid_rejected: int = 0  # source rows rejected by validation
 
 
 class BarSeriesOut(BaseModel):
@@ -143,14 +149,15 @@ class BarSeriesOut(BaseModel):
     bars: list[BarOut]
     last_bar_open: datetime | None
     last_retrieved_at: datetime | None
-    freshness: Literal["fresh", "stale", "missing"]
+    freshness: Literal["fresh", "stale", "missing", "unknown"]
     bars_behind: int
     gaps: list[GapOut]
-    gap_basis: Literal["continuous", "calendar"]
+    gap_basis: Literal["continuous", "calendar", "none"]
     adjusted: bool
     adjustments: list[AdjustmentOut]
     last_fetch: LastFetchOut | None
     note: str
+    notes: list[str]
 
 
 class DisclosureOut(BaseModel):

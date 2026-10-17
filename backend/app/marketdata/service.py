@@ -10,7 +10,14 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
 
 from app.marketdata import quality
-from app.marketdata.types import AdapterError, MarketDataAdapter, RawBar, Timeframe, utc
+from app.marketdata.types import (
+    AdapterError,
+    InstrumentSpec,
+    MarketDataAdapter,
+    RawBar,
+    Timeframe,
+    utc,
+)
 from app.models import Bar, CorporateAction, DataFetch, Instrument, TradingDay, Venue
 
 log = logging.getLogger(__name__)
@@ -29,7 +36,9 @@ class SyncResult:
     deactivated: int
 
 
-def sync_instruments(session: Session, venue: Venue, adapter: MarketDataAdapter) -> SyncResult:
+def sync_instruments(
+    session: Session, venue: Venue, adapter: MarketDataAdapter, deactivate_missing: bool = True
+) -> SyncResult:
     specs = adapter.list_instruments()
     existing = {
         i.external_id: i
@@ -43,6 +52,7 @@ def sync_instruments(session: Session, venue: Venue, adapter: MarketDataAdapter)
             symbol=s.symbol, name=s.name, name_fa=s.name_fa, asset_class=s.asset_class,
             instrument_type=s.instrument_type, base_currency=s.base_currency,
             quote_currency=s.quote_currency, is_active=s.active, isin=s.isin,
+            exchange=s.exchange, calendar=s.calendar,
         )  # fmt: skip
         inst = existing.get(s.external_id)
         if inst is None:
@@ -54,7 +64,7 @@ def sync_instruments(session: Session, venue: Venue, adapter: MarketDataAdapter)
             updated += 1
     deactivated = 0
     for ext_id, inst in existing.items():
-        if ext_id not in seen and inst.is_active:
+        if deactivate_missing and ext_id not in seen and inst.is_active:
             inst.is_active = False  # delisted at the provider; keep history
             deactivated += 1
     session.commit()
@@ -117,7 +127,7 @@ def refresh_bars(
 
     def store(batch: list[RawBar]) -> None:
         report.received += len(batch)
-        checked = quality.check_bars(batch, tf, now)
+        checked = quality.check_bars(batch, tf, now, adapter.aligned)
         report.incomplete_dropped += checked.incomplete
         report.invalid += checked.invalid
         report.duplicates += checked.duplicates
@@ -204,3 +214,22 @@ def trading_days(session: Session, calendar: str) -> list:
             select(TradingDay.day).where(TradingDay.calendar == calendar).order_by(TradingDay.day)
         )
     )
+
+
+def add_instrument(session: Session, venue: Venue, spec: InstrumentSpec) -> Instrument:
+    """Create or update one instrument resolved by symbol lookup."""
+    inst = session.scalar(
+        select(Instrument).where(
+            Instrument.venue_id == venue.id, Instrument.external_id == spec.external_id
+        )
+    )
+    fields = {k: v for k, v in asdict(spec).items() if k not in ("external_id", "active")}
+    if inst is None:
+        inst = Instrument(venue=venue, external_id=spec.external_id, is_active=True, **fields)
+        session.add(inst)
+    else:
+        for k, v in fields.items():
+            setattr(inst, k, v)
+        inst.is_active = True
+    session.commit()
+    return inst

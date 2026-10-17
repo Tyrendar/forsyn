@@ -33,6 +33,9 @@ class Settings(BaseSettings):
     # Iranian markets (TSETMC, Codal). Separate proxy: these sites may need *no* VPN.
     iran_markets: bool = Field(True, alias="FORSYN_IRAN_MARKETS")
     iran_proxy: SecretStr | None = Field(None, alias="FORSYN_IRAN_PROXY")
+    # Yahoo Finance (unofficial, keyless): international stocks/ETFs, FX, metal futures.
+    yahoo: bool = Field(True, alias="FORSYN_YAHOO")
+    yahoo_symbols: list[str] | None = Field(None, alias="FORSYN_YAHOO_SYMBOLS")
 
 
 @lru_cache

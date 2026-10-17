@@ -31,6 +31,8 @@ class InstrumentSpec:
     active: bool
     isin: str | None = None
     name_fa: str | None = None  # Persian name (Iranian venues)
+    exchange: str | None = None  # listing exchange when the venue is a data vendor
+    calendar: str | None = None  # trading calendar code, when known
 
 
 @dataclass(frozen=True, slots=True)
@@ -57,6 +59,8 @@ class CorporateActionSpec:
     price_after: float | None = None
     shares_before: float | None = None
     shares_after: float | None = None
+    amount: float | None = None
+    ratio: float | None = None
 
 
 class AdapterError(Exception):
@@ -73,6 +77,7 @@ class MarketDataAdapter:
     source: str  # provider/venue code recorded on every stored bar
     timeframes: tuple[Timeframe, ...] = (Timeframe.H1, Timeframe.H4, Timeframe.D1)
     full_history: bool = False  # one request returns the whole history (no paging)
+    aligned: bool = True  # bar opens lie on the UTC grid of the timeframe (24/7 markets)
 
     def list_instruments(self) -> list[InstrumentSpec]:
         raise NotImplementedError
@@ -85,6 +90,14 @@ class MarketDataAdapter:
 
     def fetch_corporate_actions(self, external_id: str) -> list[CorporateActionSpec]:
         return []
+
+    def reference_calendars(self) -> dict[str, list[date]]:
+        """Trading calendars derived from reference series, keyed by calendar code."""
+        return {}
+
+    def lookup(self, symbol: str) -> InstrumentSpec:
+        """Resolve one symbol (for vendors without a full instrument list)."""
+        raise AdapterError("bad_request", "this source does not support symbol lookup")
 
     def ping(self) -> None:
         raise NotImplementedError

@@ -1,6 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
+import { Link } from "react-router";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
 import { api, type MarketVenue } from "@/lib/api";
 
 function VenueRow({ v }: { v: MarketVenue }) {
@@ -52,8 +55,51 @@ function VenueRow({ v }: { v: MarketVenue }) {
           )}
           {sync.error && <span className="ms-2 text-bad">{sync.error.message}</span>}
         </div>
+        {v.enabled && v.code === "yahoo" && <AddSymbol code={v.code} />}
       </td>
     </tr>
+  );
+}
+
+/** Vendors without a full instrument list (Yahoo): add any supported symbol. */
+function AddSymbol({ code }: { code: string }) {
+  const qc = useQueryClient();
+  const [symbol, setSymbol] = useState("");
+  const add = useMutation({
+    mutationFn: () => api.addInstrument(code, symbol.trim()),
+    onSuccess: () => {
+      setSymbol("");
+      qc.invalidateQueries({ queryKey: ["marketVenues"] });
+    },
+  });
+  return (
+    <form
+      className="mt-2 flex gap-2"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (symbol.trim()) add.mutate();
+      }}
+    >
+      <Input
+        aria-label={`Add ${code} symbol`}
+        placeholder="Symbol, e.g. MSFT, VOO, GBPUSD=X, SI=F"
+        value={symbol}
+        maxLength={32}
+        onChange={(e) => setSymbol(e.target.value)}
+        className="h-8 max-w-64"
+      />
+      <Button type="submit" variant="outline" disabled={add.isPending || !symbol.trim()}>
+        {add.isPending ? "Adding…" : "Add"}
+      </Button>
+      <span role="status" className="self-center text-xs">
+        {add.error && <span className="text-bad">{add.error.message}</span>}
+        {add.data && (
+          <Link to={`/instruments/${add.data.id}`} className="text-ok hover:underline">
+            Added {add.data.symbol} ({add.data.name})
+          </Link>
+        )}
+      </span>
+    </form>
   );
 }
 

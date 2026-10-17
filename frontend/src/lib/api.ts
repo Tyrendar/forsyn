@@ -22,6 +22,7 @@ export interface Instrument {
   base_currency: string | null;
   quote_currency: string;
   isin?: string | null;
+  exchange?: string | null;
   is_active: boolean;
   updated_at: string;
 }
@@ -71,8 +72,11 @@ export interface Capabilities {
   timeframes: Timeframe[];
   calendar: string | null;
   adjustable: boolean;
+  adjustment: "inferred" | "dividends" | null;
   disclosures: boolean;
   price_unit: string;
+  exchange: string | null;
+  notes: string[];
 }
 
 export interface FetchReport {
@@ -133,14 +137,21 @@ export interface BarSeries {
   bars: BarPoint[];
   last_bar_open: string | null;
   last_retrieved_at: string | null;
-  freshness: "fresh" | "stale" | "missing";
+  freshness: "fresh" | "stale" | "missing" | "unknown";
   bars_behind: number;
   gaps: { after: string; missing: number }[];
-  gap_basis: "continuous" | "calendar";
+  gap_basis: "continuous" | "calendar" | "none";
   adjusted: boolean;
   adjustments: Adjustment[];
-  last_fetch: { status: string; finished_at: string | null; error: string | null } | null;
+  last_fetch: {
+    status: string;
+    finished_at: string | null;
+    error: string | null;
+    received?: number;
+    invalid_rejected?: number;
+  } | null;
   note: string;
+  notes: string[];
 }
 
 export class ApiError extends Error {
@@ -196,6 +207,8 @@ export const api = {
   marketVenues: () => get<MarketVenue[]>("/marketdata/venues"),
   checkVenue: (code: string) => request<VenueCheck>("POST", `/marketdata/venues/${code}/check`),
   syncVenue: (code: string) => request<SyncResult>("POST", `/marketdata/venues/${code}/sync`),
+  addInstrument: (code: string, symbol: string) =>
+    request<Instrument>("POST", `/marketdata/venues/${code}/instruments`, { symbol }),
   checkCodal: () => request<VenueCheck>("POST", "/disclosures/check"),
   disclosures: (id: number) =>
     get<{ items: Disclosure[]; source: string; note: string }>(`/instruments/${id}/disclosures`),

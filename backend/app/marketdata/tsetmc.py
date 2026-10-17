@@ -153,10 +153,10 @@ class TsetmcAdapter(MarketDataAdapter):
             for s in shares
         ]  # fmt: skip
 
-    def trading_days(self) -> list[date]:
+    def reference_calendars(self) -> dict[str, list[date]]:
         """Days with a TEDPIX value = days the Tehran market traded."""
         rows = self.client.get(f"Index/GetIndexB2History/{TEDPIX}", ttl=3600)["indexB2"]
-        return sorted({parse_deven(r["dEven"]) for r in rows})
+        return {CALENDAR: sorted({parse_deven(r["dEven"]) for r in rows})}
 
     def ping(self) -> None:
         self.client.get(f"Instrument/GetInstrumentInfo/{TEDPIX}")

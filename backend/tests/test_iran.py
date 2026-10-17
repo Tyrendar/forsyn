@@ -237,8 +237,10 @@ def test_persian_search_variants(client: TestClient, fake_iran) -> None:
 def test_iran_bars_calendar_gaps_and_adjustment(client: TestClient, fake_iran) -> None:
     inst_id = _sync_and_refresh(client)
     caps = client.get(f"/api/instruments/{inst_id}/capabilities").json()
-    assert caps == dict(timeframes=["1d"], calendar="XTEH", adjustable=True, disclosures=True,
-                        price_unit="IRR")  # fmt: skip
+    assert {k: caps[k] for k in ("timeframes", "calendar", "adjustable", "adjustment")} == dict(
+        timeframes=["1d"], calendar="XTEH", adjustable=True, adjustment="inferred"
+    )
+    assert caps["disclosures"] and caps["price_unit"] == "IRR" and caps["notes"]
 
     raw = client.get(f"/api/instruments/{inst_id}/bars?timeframe=1d").json()
     assert raw["gap_basis"] == "calendar"
@@ -357,7 +359,7 @@ def test_live_tsetmc_history_and_adjustments() -> None:
     # earlier had a valid open); they must be rejected and reported, and stay rare.
     assert len(checked.invalid) <= 0.005 * len(bars)
     valid = sorted(checked.valid, key=lambda b: b.ts)
-    days = a.trading_days()
+    days = a.reference_calendars()["XTEH"]
     assert len(days) > 4000
     adj = quality.infer_adjustments([(b.ts, b.official_close, b.ref_price) for b in valid], days)
     real = [x for x in adj if x.missing_sessions == 0 or x.factor < 0.95]

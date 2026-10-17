@@ -1,6 +1,6 @@
 # Project status
 
-_Last updated: 2026-10-17 · Current milestone: **3 — Iranian markets (complete, not yet committed)**_
+_Last updated: 2026-10-17 · Current milestone: **4 — Other market adapters (complete, not yet committed)**_
 
 ## Confirmed requirements (from discovery, 2026-10-17)
 
@@ -21,8 +21,8 @@ _Last updated: 2026-10-17 · Current milestone: **3 — Iranian markets (complet
 | 1 | Foundation | ✅ done |
 | 2 | Market data: crypto via CCXT, bars, freshness, charts | ✅ done |
 | 3 | Iranian markets: TSETMC, Codal | ✅ done |
-| 4 | Other adapters: intl equities, gold, forex | next |
-| 5 | Technical analysis | — |
+| 4 | Other adapters: intl equities, gold, forex | ✅ done |
+| 5 | Technical analysis | next |
 | 6 | Quant engine and backtesting | — |
 | 7 | LLM infrastructure | — |
 | 8 | Specialist agents | — |
@@ -196,8 +196,79 @@ but disabled.
 - Use of TSETMC/Codal data is for personal research; terms need reviewing before any
   redistribution (M12).
 
+## Milestone 4: Other market adapters
+
+**User decisions (2026-10-17):** Yahoo keyless now, Twelve Data later (when a free key is
+provided). Gold: Iranian gold (TGJU), global spot reference, COMEX futures and ETFs, tokenized
+gold. USD/IRR: free market via TGJU.
+
+**Discovery (dev machine, no VPN):**
+- Yahoo chart API: OK keyless. Stooq: blocked by a JavaScript bot-check. Frankfurter (ECB):
+  OK. Twelve Data, Alpha Vantage and FRED: reachable, keys needed. Nobitex history: 403.
+- Yahoo has no spot gold (`XAUUSD=X` → 404). `USDIRR=X` (about 1.81M) matches no verifiable
+  rate, so it's excluded.
+- Yahoo `close` is split-adjusted. Hourly data covers about 730 days with no 4h interval;
+  equity hours follow a :30 grid plus a zero-volume closing snapshot. FX volume is always 0.
+- TGJU's gold ounce is close-only before 2006 (rejected). USD and coin series have some
+  single-quote days (high = low).
+
+**Built**
+- `YahooAdapter`: symbol lookup and add-by-symbol (equity, ETF, FX, metal futures, index;
+  crypto, mutual funds and non-metal futures are refused). 1h/1d bars with daily rows keyed by
+  local trading date, the hourly session grid kept, FX volume stored as NULL, and
+  dividends/splits as corporate actions. Calendars XNYS, FX and CMX are derived from SPY,
+  EUR/USD and GC=F.
+- `TgjuAdapter`: USD/IRR, EUR/IRR, Emami coin, 18k gram (Tehran calendar derived from the USD
+  series) and the ounce reference (no calendar, so freshness is "unknown").
+- Dividend back-adjustment (CRSP/Yahoo method). It applies only to equities and ETFs.
+- Per-instrument `exchange` and `calendar`, plus `amount`/`ratio` on corporate actions
+  (migration `0004`).
+- Freshness and gaps per source: continuous (crypto), calendar (daily, session markets),
+  day-level (intraday, session markets), or `unknown` (no calendar, e.g. XETRA, gold ounce).
+- Vendor syncs never deactivate user-added symbols. Each series carries source notes
+  (unofficial/delayed, split-adjusted, reference-not-venue), and the UI shows how many source
+  rows the last fetch rejected.
+
+**Tests (executed 2026-10-17)**
+- Backend: 72 passed, 5 skipped (live) on **SQLite and PostgreSQL**. Live (5/5): KuCoin,
+  TSETMC, Codal, TGJU, and **Yahoo dividend adjustment reproduces Yahoo's `adjclose` within
+  1e-6 relative over 11,554 AAPL days**. `ruff` clean.
+- Frontend: 17 passed; `tsc -b` clean; build OK.
+- End-to-end on PostgreSQL with real data:
+  - Yahoo: 21 instruments plus 3 calendars (20,981 days). SAP.DE was added by symbol;
+    BTC-USD was refused.
+  - SPY: 8,487 daily bars and 136 dividends, all explained; 3,480 hourly bars, fresh.
+  - EUR/USD: 5,808 bars stored, 162 rejected. GC=F: 6,117 stored, 524 rejected.
+  - TGJU: 5 series, with USD/IRR and the coin fresh against the Tehran calendar.
+  - Charts and headers checked in the browser.
+
+**Bugs found and fixed during M4**
+- FX instruments offered dividend adjustment, and the note claimed adjustment when none was
+  applied. Adjustment is now decided per instrument by one shared rule.
+- Calendar gaps were described as "no trades" even when caused by rejected source rows. The
+  wording is now neutral, and rejected-row counts are shown.
+
+**Data-quality findings (rejected, never repaired)**
+- Yahoo EUR/USD: the daily close sometimes falls outside high/low (about 5–10 days per year
+  recently).
+- GC=F: most inconsistent rows are from 2006–2011. SAP.DE: from 1998–2003.
+
+**Limitations**
+- No 4h for Yahoo (would need session-aware resampling); 1h history about 2 years.
+- No calendar for non-US exchanges (freshness "unknown"). Yahoo symbols are its own IDs (no
+  ISIN).
+- FX pip size/value, spreads, swaps and contract specs need broker data. Planned with trade
+  planning (M10).
+- Futures are continuous front-month with roll jumps not adjusted; no contract-level data.
+- Spot XAU/USD from an official API, plus Twelve Data, are pending a free key. ECB reference
+  rates (Frankfurter) are reachable but not integrated.
+- Yahoo and TGJU are unofficial with personal-use terms; review before any redistribution
+  (M12).
+
 ## Next step
 
-Milestone 4: other market adapters. Investigate and verify free sources for international
-equities/ETFs, gold/silver (spot vs futures vs CFD) and forex (including USD/IRR, where a
-reliable source exists), one adapter at a time with reachability and licensing checks.
+Milestone 5: technical analysis. Deterministic indicators (SMA/EMA, RSI, MACD, ADX, ROC, ATR,
+Bollinger, realized volatility, volume indicators where volume exists), support/resistance
+candidates, breakout/failed-breakout, multi-timeframe trend, relative strength. Validated
+against known reference values, handling missing volume, single-quote days and gaps, with chart
+overlays.

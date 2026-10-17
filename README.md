@@ -53,7 +53,8 @@ Secrets stay in the backend: the browser talks only to the backend through the `
 | `FORSYN_CRYPTO_VENUES` | enabled crypto venues (JSON list) |
 | `FORSYN_MARKETDATA_PROXY` | optional http/socks5 proxy for exchange requests |
 | `FORSYN_IRAN_MARKETS` | enable TSE/IFB (TSETMC) and Codal (default `true`) |
-| `FORSYN_IRAN_PROXY` | optional proxy for TSETMC/Codal only |
+| `FORSYN_IRAN_PROXY` | optional proxy for TSETMC/Codal/TGJU only |
+| `FORSYN_YAHOO`, `FORSYN_YAHOO_SYMBOLS` | enable Yahoo; override its default symbol list |
 | `TEST_DATABASE_URL` | optional Postgres for tests |
 | `FORSYN_LIVE_TESTS` | `1` runs tests that hit real exchange APIs |
 
@@ -78,6 +79,18 @@ display, Solar Hijri dates and Codal disclosures.
   (`priceYesterday`) versus the previous official close. Each adjustment is matched against
   TSETMC's adjustment and share-change records. Moves across sessions missing from the data
   are reported but **not** applied.
+
+## International markets, metals and FX
+
+- **Yahoo Finance** (unofficial, keyless, personal use) provides stocks, ETFs, FX majors, COMEX
+  gold/silver futures (continuous front-month, not roll-adjusted) and indices, with 1h (about
+  2 years) and 1d bars. Sync loads a default list. Add any supported symbol on the Data sources
+  page (e.g. `MSFT`, `VOO`, `GBPUSD=X`, `SI=F`). Yahoo prices are split-adjusted; "Adjusted"
+  also applies dividends (equities and ETFs only).
+- **TGJU** (unofficial aggregator) provides the Tehran free-market USD/IRR and EUR/IRR, the
+  Emami coin, 18k gold per gram, and a global gold-ounce reference. These are **reference
+  quotes**, not executable venue prices.
+- Spot XAU/USD from an official API needs a key (Twelve Data, planned when you provide one).
 
 ## Data integrity rules
 

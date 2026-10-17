@@ -10,7 +10,7 @@ from sqlalchemy.orm import joinedload
 from app.db import SessionDep
 from app.marketdata import quality, registry, service
 from app.marketdata.types import AdapterError, MarketDataAdapter, Timeframe, utc
-from app.models import Bar, CorporateAction, DataFetch, Instrument, Venue
+from app.models import AssetClass, Bar, CorporateAction, DataFetch, Instrument, Venue
 from app.schemas import (
     AdjustmentOut,
     BarOut,
@@ -18,6 +18,7 @@ from app.schemas import (
     CapabilitiesOut,
     FetchReportOut,
     GapOut,
+    InstrumentOut,
     LastFetchOut,
     MarketVenueOut,
     SyncOut,
@@ -39,6 +40,16 @@ def _adapter(adapter_for: AdapterFor, code: str) -> MarketDataAdapter:
         return adapter_for(code)
     except KeyError:
         raise HTTPException(404, f"Venue '{code}' is unknown or not enabled") from None
+
+
+def adjustment_mode(inst: Instrument, d: registry.VenueDef | None) -> str | None:
+    """How this instrument's prices can be adjusted, if at all. Dividend adjustment applies only
+    to dividend-paying kinds (equities, ETFs), never to FX, futures or indices."""
+    if d is None or not d.adjustable:
+        return None
+    if d.adjustment == "dividends" and inst.asset_class not in (AssetClass.EQUITY, AssetClass.ETF):
+        return None
+    return d.adjustment
 
 
 def _instrument(session, instrument_id: int) -> Instrument:
@@ -87,18 +98,18 @@ def check_venue(code: str, adapter_for: AdapterFor) -> VenueCheckOut:
 def sync_venue(code: str, session: SessionDep, adapter_for: AdapterFor) -> SyncOut:
     adapter = _adapter(adapter_for, code)
     venue = registry.ensure_venue(session, code)
-    calendar = registry.VENUES[code].calendar
     try:
-        result = service.sync_instruments(session, venue, adapter)
-        days = (
-            service.sync_calendar(session, calendar, adapter.trading_days(), adapter.source)
-            if calendar
-            else None
+        result = service.sync_instruments(
+            session, venue, adapter, deactivate_missing=registry.VENUES[code].full_universe
+        )
+        calendars = adapter.reference_calendars()
+        days = sum(
+            service.sync_calendar(session, cal, d, adapter.source) for cal, d in calendars.items()
         )
     except AdapterError as exc:
         session.rollback()
         raise HTTPException(502, f"{code}: {exc.kind}: {exc}") from exc
-    return SyncOut(**vars(result), calendar_days=days)
+    return SyncOut(**vars(result), calendar_days=days if calendars else None)
 
 
 @router.get("/instruments/{instrument_id}/capabilities", response_model=CapabilitiesOut)
@@ -110,11 +121,31 @@ def capabilities(instrument_id: int, session: SessionDep, adapter_for: AdapterFo
     adapter = _adapter(adapter_for, inst.venue.code)
     return CapabilitiesOut(
         timeframes=[t.value for t in adapter.timeframes],
-        calendar=d.calendar,
-        adjustable=d.adjustable,
+        calendar=inst.calendar or d.calendar,
+        adjustable=adjustment_mode(inst, d) is not None,
+        adjustment=adjustment_mode(inst, d),
         disclosures=d.disclosures,
         price_unit=inst.quote_currency,
+        exchange=inst.exchange,
+        notes=list(d.notes),
     )
+
+
+@router.post("/marketdata/venues/{code}/instruments", response_model=InstrumentOut)
+def add_instrument(
+    code: str,
+    session: SessionDep,
+    adapter_for: AdapterFor,
+    symbol: str = Query(..., min_length=1, max_length=32, pattern=r"^[A-Za-z0-9.^=\-]+$"),
+) -> Instrument:
+    """Add one instrument by the source's symbol (for vendors without a full universe)."""
+    adapter = _adapter(adapter_for, code)
+    try:
+        spec = adapter.lookup(symbol)
+    except AdapterError as exc:
+        status = 400 if exc.kind == "bad_request" else 502
+        raise HTTPException(status, f"{code}: {exc}") from exc
+    return service.add_instrument(session, registry.ensure_venue(session, code), spec)
 
 
 @router.post("/instruments/{instrument_id}/bars/refresh", response_model=FetchReportOut)
@@ -136,7 +167,11 @@ def refresh_bars(
 
 def _explain(adj: quality.Adjustment, actions: list[CorporateAction]) -> list[str]:
     lo, hi = adj.prev_ts.date(), adj.ts.date()
-    return [f"{a.kind} {a.ex_date.isoformat()}" for a in actions if lo < a.ex_date <= hi]
+    return [
+        f"{a.kind} {a.ex_date.isoformat()}" + (f" ({a.amount:g})" if a.amount else "")
+        for a in actions
+        if lo < a.ex_date <= hi and a.kind != "split"  # splits are already in the prices
+    ]
 
 
 def _status(explained: list[str], adj: quality.Adjustment) -> str:
@@ -158,7 +193,8 @@ def get_bars(
 ) -> BarSeriesOut:
     inst = _instrument(session, instrument_id)
     vdef = registry.VENUES.get(inst.venue.code)
-    calendar = vdef.calendar if vdef else None
+    calendar = inst.calendar or (vdef.calendar if vdef else None)
+    continuous = bool(vdef and vdef.continuous)
     where = (Bar.instrument_id == inst.id, Bar.timeframe == timeframe)
     rows = list(session.scalars(select(Bar).where(*where).order_by(Bar.ts.desc()).limit(limit)))
     rows.reverse()
@@ -166,16 +202,31 @@ def get_bars(
     ts = [utc(b.ts) for b in rows]
 
     days = service.trading_days(session, calendar) if calendar else []
-    if calendar:
-        status, behind = quality.calendar_freshness(ts[-1] if ts else None, days, now)
-        gaps = quality.calendar_gaps(ts, days)
-    else:
-        status, behind = quality.freshness(ts[-1] if ts else None, timeframe, now)
-        gaps = quality.find_gaps(ts, timeframe)
+    last = ts[-1] if ts else None
+    gap_basis = "none"
+    gaps: list[tuple[datetime, int]] = []
+    if continuous:
+        status, behind = quality.freshness(last, timeframe, now)
+        gaps, gap_basis = quality.find_gaps(ts, timeframe), "continuous"
+    elif days and timeframe == Timeframe.D1:
+        status, behind = quality.calendar_freshness(last, days, now)
+        gaps, gap_basis = quality.calendar_gaps(ts, days), "calendar"
+    elif days:  # intraday bars of a session market: day-level freshness, no intraday gaps
+        status, behind = quality.session_intraday_freshness(last, days, now)
+    else:  # no calendar for this market: do not guess
+        status, behind = ("missing", 0) if last is None else ("unknown", 0)
 
     # Adjustments are inferred over the full stored history (events after the window count).
     adjustments: list[quality.Adjustment] = []
-    if vdef and vdef.adjustable and timeframe == Timeframe.D1:
+    actions = list(
+        session.scalars(select(CorporateAction).where(CorporateAction.instrument_id == inst.id))
+    )
+    mode = adjustment_mode(inst, vdef) if timeframe == Timeframe.D1 else None
+    if mode == "dividends":
+        history = session.execute(select(Bar.ts, Bar.close).where(*where).order_by(Bar.ts)).all()
+        divs = [(a.ex_date, a.amount) for a in actions if a.kind == "dividend" and a.amount]
+        adjustments = quality.dividend_adjustments([(utc(t), c) for t, c in history], divs)
+    elif mode == "inferred":
         history = session.execute(
             select(Bar.ts, Bar.close, Bar.official_close, Bar.ref_price)
             .where(*where)
@@ -185,9 +236,6 @@ def get_bars(
         adjustments = quality.infer_adjustments(
             [(utc(t), oc if oc is not None else c, r) for t, c, oc, r in history], days
         )
-    actions = list(
-        session.scalars(select(CorporateAction).where(CorporateAction.instrument_id == inst.id))
-    )
     classified = [(a, ex, _status(ex, a)) for a in adjustments for ex in [_explain(a, actions)]]
     applied = [a for a, _, st in classified if st != "data_gap"]
     factors = quality.cumulative_factors(ts, applied) if adjusted else [1.0] * len(ts)
@@ -198,15 +246,11 @@ def get_bars(
         .order_by(DataFetch.id.desc())
         .limit(1)
     )
-    note = "Closed bars only; the still-forming candle is not stored. Times are UTC bar opens."
-    if calendar:
-        note = (
-            "Daily bars keyed by Tehran trading date. Close is the last trade price; the "
-            "exchange's official closing price is kept separately. Days without trades are not "
-            "stored; gaps are trading days without trades."
-        )
-    if adjusted:
+    note = "Closed bars only; the still-forming candle is not stored."
+    if adjusted and applied:
         note += " Prices back-adjusted for corporate actions; volume and turnover unadjusted."
+    if status == "unknown":
+        note += " Freshness unknown: no trading calendar for this market."
     return BarSeriesOut(
         instrument_id=inst.id,
         timeframe=timeframe.value,
@@ -230,7 +274,7 @@ def get_bars(
         freshness=status,
         bars_behind=behind,
         gaps=[GapOut(after=a, missing=n) for a, n in gaps],
-        gap_basis="calendar" if calendar else "continuous",
+        gap_basis=gap_basis,
         adjusted=adjusted,
         adjustments=[
             AdjustmentOut(
@@ -249,8 +293,11 @@ def get_bars(
             status=last_fetch.status,
             finished_at=utc(last_fetch.finished_at) if last_fetch.finished_at else None,
             error=last_fetch.error,
+            received=last_fetch.received,
+            invalid_rejected=last_fetch.invalid_rejected,
         )
         if last_fetch
         else None,
         note=note,
+        notes=list(vdef.notes) if vdef else [],
     )
