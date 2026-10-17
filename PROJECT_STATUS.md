@@ -1,6 +1,6 @@
 # Project status
 
-_Last updated: 2026-10-17 · Current milestone: **4 — Other market adapters (complete, not yet committed)**_
+_Last updated: 2026-10-17 · Current milestone: **5 — Technical analysis (complete, not yet committed)**_
 
 ## Confirmed requirements (from discovery, 2026-10-17)
 
@@ -22,8 +22,8 @@ _Last updated: 2026-10-17 · Current milestone: **4 — Other market adapters (c
 | 2 | Market data: crypto via CCXT, bars, freshness, charts | ✅ done |
 | 3 | Iranian markets: TSETMC, Codal | ✅ done |
 | 4 | Other adapters: intl equities, gold, forex | ✅ done |
-| 5 | Technical analysis | next |
-| 6 | Quant engine and backtesting | — |
+| 5 | Technical analysis | ✅ done |
+| 6 | Quant engine and backtesting | next |
 | 7 | LLM infrastructure | — |
 | 8 | Specialist agents | — |
 | 9 | Investment board | — |
@@ -265,10 +265,65 @@ gold. USD/IRR: free market via TGJU.
 - Yahoo and TGJU are unofficial with personal-use terms; review before any redistribution
   (M12).
 
+## Milestone 5: Technical analysis
+
+**Built**
+- `app/marketdata/series.py`: one loader for the bars API and the analysis engine, so both see
+  identical data (adjustments, calendar, freshness, gaps). The bars endpoint was refactored onto
+  it with no behaviour change; all earlier tests pass unchanged.
+- `app/analysis/indicators.py` (NumPy/pandas, pure functions): SMA, EMA, Wilder RSI, MACD,
+  ATR, ADX/±DI, ROC, Bollinger (%B, bandwidth), realized volatility, OBV, relative volume.
+  Missing volume is never treated as 0. Values stay NaN until there's enough history.
+- `app/analysis/structure.py`: confirmed swing pivots (no look-ahead), S/R clustering
+  (0.5 × ATR), 20-bar breakouts (confirmed/failed/pending), trend state (SMA50/200, slope,
+  ADX/DI with evidence), momentum state, relative strength.
+- `app/analysis/technical.py`: per-timeframe report computed over the full history (window only
+  limits the overlays). Benchmarks: BTC for crypto, SPY for US equities/ETFs; none for
+  TSE/TGJU/FX, with the reason given. Liquidity is traded value; spreads are unavailable.
+  Multi-timeframe agreement is reported, never forced.
+- Warnings surfaced: single-quote bars, missing sessions in the window, stale/unknown freshness,
+  < 200 bars, < 1 year, unadjusted prices.
+- **Annualization comes from the market's schedule,** not stored bars: calendar days per year,
+  365 × 24/7 periods, or trading days × session bars per day for intraday. Before this fix,
+  Foolad (suspended for months) was annualized with 137 periods; it's now 240 (Tehran calendar).
+- UI: chart overlays (SMA 20/50/200, Bollinger, S/R price lines, breakout markers, RSI pane)
+  with toggles, and an analysis panel (conclusions first, evidence and all values on demand)
+  inside an error boundary.
+
+**Validation (executed 2026-10-17)**
+- Hand-computed: SMA/EMA seeding, Wilder RSI, true range, ROC, Bollinger with population SD.
+- Properties: RSI/ADX bounds, EMA of a constant, flat series give RSI 50, undefined %B stays
+  undefined, insufficient history gives NaN.
+- **Cross-checked against the independent `ta` library** (tests only) after warm-up, on 1,500
+  synthetic bars. SMA, EMA, RSI, MACD/signal, ROC, Bollinger, ATR, ADX and ±DI agree to 1e-7.
+  OBV differs only by its arbitrary starting level (documented).
+- **No look-ahead:** every indicator at bar t is identical whether computed on data up to t or
+  on the full series.
+- Backend: 91 passed, 5 skipped (live) on **SQLite and PostgreSQL**; live 5/5. Frontend: 19
+  passed; `tsc` clean; build OK.
+- Real data (Postgres): Foolad, SPY, AAPL (+21pp vs SPY over 120 bars), EUR/USD (volume
+  unavailable), Emami coin, BTC computed in 0.2–1.1 s for up to 11,554 bars. Foolad's
+  calendar-based annualization is 240; SPY hourly is 1,757 (251 × 7). The page and overlay
+  toggles were checked in the browser; the console was clean after reload.
+
+**Bugs found and fixed during M5**
+- Volatility was annualized from the instrument's own bars, which is wrong for suspended stocks.
+- A malformed analysis response could crash the page; the panel is now isolated by an error
+  boundary.
+
+**Limitations**
+- Indicators run over stored bars; gaps aren't interpolated, so a long suspension compresses
+  time.
+- No TSE benchmark yet (TEDPIX isn't stored as an OHLC instrument). No sector relative strength.
+- Support/resistance and breakout parameters (k = 5, 0.5 × ATR, 20 bars, 3-bar confirmation)
+  are fixed defaults, not optimized. Their usefulness is for M6 to test, not to assume.
+- No 4h for Yahoo/TSETMC/TGJU instruments (source limits); MTF uses the available timeframes.
+- Analysis is computed on demand and not stored. Persisted, reproducible analysis runs come with
+  the workflow layer (M7).
+
 ## Next step
 
-Milestone 5: technical analysis. Deterministic indicators (SMA/EMA, RSI, MACD, ADX, ROC, ATR,
-Bollinger, realized volatility, volume indicators where volume exists), support/resistance
-candidates, breakout/failed-breakout, multi-timeframe trend, relative strength. Validated
-against known reference values, handling missing volume, single-quote days and gaps, with chart
-overlays.
+Milestone 6: quantitative engine. Returns and distributions, volatility, correlation, drawdowns,
+VaR/expected shortfall, position-sizing maths, an event-driven backtester with fees, spreads,
+slippage and funding (no look-ahead, next-bar execution), benchmark comparison, walk-forward and
+out-of-sample validation, and regime robustness checks. Report sample sizes and uncertainty.

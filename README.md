@@ -92,6 +92,19 @@ display, Solar Hijri dates and Codal disclosures.
   quotes**, not executable venue prices.
 - Spot XAU/USD from an official API needs a key (Twelve Data, planned when you provide one).
 
+## Technical analysis
+
+Each instrument page shows a deterministic technical summary (no LLM): trend and momentum states
+with evidence, timeframe agreement, ATR and realized volatility, support/resistance clusters,
+20-bar breakouts (confirmed/failed/pending), relative strength vs a benchmark (BTC for crypto,
+SPY for US stocks/ETFs) and liquidity. The chart can overlay SMA 20/50/200, Bollinger bands, S/R
+lines, breakout markers and an RSI pane. API: `GET /api/instruments/{id}/analysis/technical` and
+`/analysis/mtf`.
+
+Conventions: EMA seeded with an SMA; RSI/ATR/ADX use Wilder smoothing; Bollinger uses population
+standard deviation. Indicators run over the full stored history, on adjusted prices where
+available, and never interpolate gaps. Volatility is annualized from the market's schedule.
+
 ## Data integrity rules
 
 No fabricated market data. All data is labeled with its source and retrieval time, and

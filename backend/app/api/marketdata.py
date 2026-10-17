@@ -1,6 +1,5 @@
 import time
 from collections.abc import Callable
-from datetime import UTC, datetime
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
@@ -8,9 +7,10 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import joinedload
 
 from app.db import SessionDep
-from app.marketdata import quality, registry, service
+from app.marketdata import registry, service
+from app.marketdata.series import adjustment_mode, load_series
 from app.marketdata.types import AdapterError, MarketDataAdapter, Timeframe, utc
-from app.models import AssetClass, Bar, CorporateAction, DataFetch, Instrument, Venue
+from app.models import Instrument, Venue
 from app.schemas import (
     AdjustmentOut,
     BarOut,
@@ -40,16 +40,6 @@ def _adapter(adapter_for: AdapterFor, code: str) -> MarketDataAdapter:
         return adapter_for(code)
     except KeyError:
         raise HTTPException(404, f"Venue '{code}' is unknown or not enabled") from None
-
-
-def adjustment_mode(inst: Instrument, d: registry.VenueDef | None) -> str | None:
-    """How this instrument's prices can be adjusted, if at all. Dividend adjustment applies only
-    to dividend-paying kinds (equities, ETFs), never to FX, futures or indices."""
-    if d is None or not d.adjustable:
-        return None
-    if d.adjustment == "dividends" and inst.asset_class not in (AssetClass.EQUITY, AssetClass.ETF):
-        return None
-    return d.adjustment
 
 
 def _instrument(session, instrument_id: int) -> Instrument:
@@ -165,24 +155,6 @@ def refresh_bars(
     return FetchReportOut(**vars(report))
 
 
-def _explain(adj: quality.Adjustment, actions: list[CorporateAction]) -> list[str]:
-    lo, hi = adj.prev_ts.date(), adj.ts.date()
-    return [
-        f"{a.kind} {a.ex_date.isoformat()}" + (f" ({a.amount:g})" if a.amount else "")
-        for a in actions
-        if lo < a.ex_date <= hi and a.kind != "split"  # splits are already in the prices
-    ]
-
-
-def _status(explained: list[str], adj: quality.Adjustment) -> str:
-    """explained: matches a source record. unexplained: consecutive sessions re-based without a
-    record (applied, flagged). data_gap: bars are missing in between, so the move may be
-    ordinary price change on those sessions: not applied."""
-    if explained:
-        return "explained"
-    return "data_gap" if adj.missing_sessions else "unexplained"
-
-
 @router.get("/instruments/{instrument_id}/bars", response_model=BarSeriesOut)
 def get_bars(
     instrument_id: int,
@@ -192,65 +164,8 @@ def get_bars(
     adjusted: bool = Query(False, description="Back-adjust prices for corporate actions"),
 ) -> BarSeriesOut:
     inst = _instrument(session, instrument_id)
-    vdef = registry.VENUES.get(inst.venue.code)
-    calendar = inst.calendar or (vdef.calendar if vdef else None)
-    continuous = bool(vdef and vdef.continuous)
-    where = (Bar.instrument_id == inst.id, Bar.timeframe == timeframe)
-    rows = list(session.scalars(select(Bar).where(*where).order_by(Bar.ts.desc()).limit(limit)))
-    rows.reverse()
-    now = datetime.now(UTC)
-    ts = [utc(b.ts) for b in rows]
-
-    days = service.trading_days(session, calendar) if calendar else []
-    last = ts[-1] if ts else None
-    gap_basis = "none"
-    gaps: list[tuple[datetime, int]] = []
-    if continuous:
-        status, behind = quality.freshness(last, timeframe, now)
-        gaps, gap_basis = quality.find_gaps(ts, timeframe), "continuous"
-    elif days and timeframe == Timeframe.D1:
-        status, behind = quality.calendar_freshness(last, days, now)
-        gaps, gap_basis = quality.calendar_gaps(ts, days), "calendar"
-    elif days:  # intraday bars of a session market: day-level freshness, no intraday gaps
-        status, behind = quality.session_intraday_freshness(last, days, now)
-    else:  # no calendar for this market: do not guess
-        status, behind = ("missing", 0) if last is None else ("unknown", 0)
-
-    # Adjustments are inferred over the full stored history (events after the window count).
-    adjustments: list[quality.Adjustment] = []
-    actions = list(
-        session.scalars(select(CorporateAction).where(CorporateAction.instrument_id == inst.id))
-    )
-    mode = adjustment_mode(inst, vdef) if timeframe == Timeframe.D1 else None
-    if mode == "dividends":
-        history = session.execute(select(Bar.ts, Bar.close).where(*where).order_by(Bar.ts)).all()
-        divs = [(a.ex_date, a.amount) for a in actions if a.kind == "dividend" and a.amount]
-        adjustments = quality.dividend_adjustments([(utc(t), c) for t, c in history], divs)
-    elif mode == "inferred":
-        history = session.execute(
-            select(Bar.ts, Bar.close, Bar.official_close, Bar.ref_price)
-            .where(*where)
-            .order_by(Bar.ts)
-        ).all()
-        # The reference price is based on the previous *official* close.
-        adjustments = quality.infer_adjustments(
-            [(utc(t), oc if oc is not None else c, r) for t, c, oc, r in history], days
-        )
-    classified = [(a, ex, _status(ex, a)) for a in adjustments for ex in [_explain(a, actions)]]
-    applied = [a for a, _, st in classified if st != "data_gap"]
-    factors = quality.cumulative_factors(ts, applied) if adjusted else [1.0] * len(ts)
-
-    last_fetch = session.scalar(
-        select(DataFetch)
-        .where(DataFetch.instrument_id == inst.id, DataFetch.timeframe == timeframe)
-        .order_by(DataFetch.id.desc())
-        .limit(1)
-    )
-    note = "Closed bars only; the still-forming candle is not stored."
-    if adjusted and applied:
-        note += " Prices back-adjusted for corporate actions; volume and turnover unadjusted."
-    if status == "unknown":
-        note += " Freshness unknown: no trading calendar for this market."
+    ls = load_series(session, inst, timeframe, adjusted, limit)
+    rows, ts, factors, last_fetch = ls.rows, ls.ts, ls.factors, ls.last_fetch
     return BarSeriesOut(
         instrument_id=inst.id,
         timeframe=timeframe.value,
@@ -271,10 +186,10 @@ def get_bars(
         ],
         last_bar_open=ts[-1] if ts else None,
         last_retrieved_at=max((utc(b.retrieved_at) for b in rows), default=None),
-        freshness=status,
-        bars_behind=behind,
-        gaps=[GapOut(after=a, missing=n) for a, n in gaps],
-        gap_basis=gap_basis,
+        freshness=ls.freshness,
+        bars_behind=ls.bars_behind,
+        gaps=[GapOut(after=a, missing=n) for a, n in ls.gaps],
+        gap_basis=ls.gap_basis,
         adjusted=adjusted,
         adjustments=[
             AdjustmentOut(
@@ -287,7 +202,7 @@ def get_bars(
                 applied=st != "data_gap",
                 status=st,
             )
-            for a, ex, st in classified
+            for a, ex, st in ls.classified
         ],
         last_fetch=LastFetchOut(
             status=last_fetch.status,
@@ -298,6 +213,6 @@ def get_bars(
         )
         if last_fetch
         else None,
-        note=note,
-        notes=list(vdef.notes) if vdef else [],
+        note=ls.note,
+        notes=ls.notes,
     )

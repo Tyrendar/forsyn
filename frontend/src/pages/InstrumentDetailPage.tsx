@@ -3,7 +3,8 @@ import { useMemo, useState } from "react";
 import { useParams } from "react-router";
 import { DisclosuresPanel } from "@/components/DisclosuresPanel";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
-import { PriceChart } from "@/components/PriceChart";
+import { type ChartLevel, type ChartMarker, type Overlay, PriceChart } from "@/components/PriceChart";
+import { TechnicalPanel } from "@/components/TechnicalPanel";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { api, type BarSeries, type FetchReport, fmtUtc, type Timeframe } from "@/lib/api";
@@ -164,8 +165,21 @@ export function InstrumentDetailPage() {
   });
   const refresh = useMutation({
     mutationFn: (full: boolean) => api.refreshBars(id, tf, full),
-    onSettled: () => qc.invalidateQueries({ queryKey: ["bars", id, tf] }),
+    onSettled: () => {
+      qc.invalidateQueries({ queryKey: ["bars", id, tf] });
+      qc.invalidateQueries({ queryKey: ["technical", id] });
+      qc.invalidateQueries({ queryKey: ["mtf", id] });
+    },
   });
+  const hasBars = Boolean(series.data?.bars.length);
+  // Same window as the chart (bars endpoint default: 1000) so overlays line up.
+  const technical = useQuery({
+    queryKey: ["technical", id, tf, adjust],
+    queryFn: () => api.technical(id, tf, adjust, 1000),
+    enabled: hasBars,
+  });
+  const mtf = useQuery({ queryKey: ["mtf", id], queryFn: () => api.mtf(id), enabled: hasBars });
+  const [show, setShow] = useState({ ma: true, bb: false, levels: true, breakouts: true, rsi: true });
 
   const div = isRial ? unitDivisor(unit) : 1;
   const bars = useMemo(
@@ -175,6 +189,34 @@ export function InstrumentDetailPage() {
       ),
     [series.data, div],
   );
+
+  const t = technical.data;
+  const chartExtras = useMemo(() => {
+    const o = t?.overlays ?? {};
+    const overlays: Overlay[] = [];
+    if (show.ma) {
+      overlays.push(
+        { key: "sma20", color: "#f59e0b", points: o.sma20 ?? [] },
+        { key: "sma50", color: "#3b82f6", points: o.sma50 ?? [] },
+        { key: "sma200", color: "#a855f7", points: o.sma200 ?? [] },
+      );
+    }
+    if (show.bb) {
+      for (const k of ["bb_upper", "bb_lower"])
+        overlays.push({ key: k, color: "#94a3b8", points: o[k] ?? [], dashed: true });
+    }
+    const levels: ChartLevel[] = show.levels
+      ? (t?.levels ?? []).map((l) => ({ price: l.price, kind: l.kind, label: `${l.kind[0].toUpperCase()}${l.touches}` }))
+      : [];
+    const markers: ChartMarker[] = show.breakouts
+      ? (t?.breakouts ?? []).map((b) => ({
+          t: Math.floor(new Date(b.ts).getTime() / 1000),
+          direction: b.direction,
+          text: b.status === "failed" ? "failed" : "breakout",
+        }))
+      : [];
+    return { overlays, levels, markers, rsi: show.rsi ? o.rsi14 : undefined };
+  }, [t, show]);
 
   if (inst.error) return <p className="text-sm text-bad">{inst.error.message}</p>;
   const i = inst.data;
@@ -280,12 +322,44 @@ export function InstrumentDetailPage() {
               </p>
             )}
             <ErrorBoundary key={`${tf}-${adjust}-${unit}`} label="Chart">
-              <PriceChart bars={bars} />
+              <PriceChart bars={bars} scale={div} {...chartExtras} />
             </ErrorBoundary>
             <DataStatus s={series.data} session={session} jalali={persian} />
           </div>
         )}
       </Card>
+
+      {hasBars && (
+        <div className="flex flex-wrap gap-3 text-xs text-muted-foreground" aria-label="Chart overlays">
+          {(
+            [
+              ["ma", "SMA 20/50/200"],
+              ["bb", "Bollinger 20,2"],
+              ["levels", "Support/resistance"],
+              ["breakouts", "Breakouts"],
+              ["rsi", "RSI(14) pane"],
+            ] as const
+          ).map(([k, label]) => (
+            <label key={k} className="flex items-center gap-1">
+              <input
+                type="checkbox"
+                checked={show[k]}
+                onChange={(e) => setShow({ ...show, [k]: e.target.checked })}
+              />
+              {label}
+            </label>
+          ))}
+        </div>
+      )}
+
+      {technical.error && (
+        <p className="text-sm text-bad">Technical analysis failed: {technical.error.message}</p>
+      )}
+      {t && (
+        <ErrorBoundary key={`ta-${tf}-${adjust}`} label="Technical analysis">
+          <TechnicalPanel t={t} mtf={mtf.data} scale={div} />
+        </ErrorBoundary>
+      )}
 
       {caps.data?.disclosures && <DisclosuresPanel id={id} />}
     </div>

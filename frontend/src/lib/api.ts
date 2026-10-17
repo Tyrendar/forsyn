@@ -154,6 +154,60 @@ export interface BarSeries {
   notes: string[];
 }
 
+export interface Point {
+  t: number;
+  v: number;
+}
+
+export interface StateOut {
+  label: string;
+  strength: string | null;
+  evidence: string[];
+}
+
+export interface Technical {
+  instrument_id: number;
+  timeframe: Timeframe;
+  adjusted: boolean;
+  as_of: string | null;
+  bars_used: number;
+  freshness: string;
+  last_close?: number;
+  source_notes: string[];
+  warnings: string[];
+  indicators: { name: string; params: string; value: number | null; unit: string }[];
+  trend: StateOut | null;
+  momentum: StateOut | null;
+  volatility: {
+    atr14: number | null;
+    atr_pct: number | null;
+    realized_vol_20: number | null;
+    annualized: boolean;
+    periods_per_year: number | null;
+  } | null;
+  volume: { available: boolean; reason?: string; relative_volume_20?: number | null } | null;
+  levels: {
+    price: number;
+    kind: "support" | "resistance";
+    touches: number;
+    last_touch: string;
+    distance_pct: number;
+  }[];
+  breakouts: { ts: string; direction: "up" | "down"; level: number; status: string; bars_since: number }[];
+  relative_strength: {
+    benchmark: string | null;
+    reason?: string;
+    excess_return_pct: Record<string, number | null>;
+  } | null;
+  liquidity: { avg_traded_value_20: number | null; currency: string; note: string } | null;
+  overlays: Record<string, Point[]>;
+}
+
+export interface Mtf {
+  agreement: string;
+  timeframes: { timeframe: Timeframe; trend: StateOut | null; bars: number; freshness: string }[];
+}
+
 export class ApiError extends Error {
   constructor(
     public status: number,
@@ -190,6 +244,13 @@ export const api = {
   instruments: (q?: string, assetClass?: AssetClass) =>
     get<Page<Instrument>>("/instruments", { q: q || undefined, asset_class: assetClass }),
   instrument: (id: number) => get<Instrument>(`/instruments/${id}`),
+  technical: (id: number, timeframe: Timeframe, adjusted: boolean, window = 500) =>
+    get<Technical>(`/instruments/${id}/analysis/technical`, {
+      timeframe,
+      adjusted: String(adjusted),
+      window: String(window),
+    }),
+  mtf: (id: number) => get<Mtf>(`/instruments/${id}/analysis/mtf`),
   capabilities: (id: number) => get<Capabilities>(`/instruments/${id}/capabilities`),
   bars: (id: number, timeframe: Timeframe, adjusted = false) =>
     get<BarSeries>(`/instruments/${id}/bars`, {

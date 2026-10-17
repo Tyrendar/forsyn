@@ -2,7 +2,15 @@ import { screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { App } from "@/App";
-import type { BarSeries, Capabilities, FetchReport, Instrument, MarketVenue } from "@/lib/api";
+import type {
+  BarSeries,
+  Capabilities,
+  FetchReport,
+  Instrument,
+  MarketVenue,
+  Mtf,
+  Technical,
+} from "@/lib/api";
 import { mockFetch, renderWithProviders } from "./utils";
 
 // Canvas charts don't render in jsdom; assert on the bars handed to the chart instead.
@@ -68,6 +76,7 @@ const cryptoCaps: Capabilities = {
 function routes(bars: BarSeries, refresh: [number, FetchReport] | null = null) {
   return mockFetch((url) => {
     if (url.startsWith("/api/health")) return [200, healthy];
+    if (url.includes("/analysis/")) return [404, { detail: "Not found" }];
     if (url.endsWith("/capabilities")) return [200, cryptoCaps];
     if (url.includes("/bars/refresh") && refresh) return refresh;
     if (url.includes("/bars")) return [200, bars];
@@ -173,6 +182,8 @@ describe("Iranian instrument page", () => {
   function iranRoutes() {
     return mockFetch((url) => {
       if (url.startsWith("/api/health")) return [200, healthy];
+      if (url.includes("/analysis/")) return [404, { detail: "Not found" }];
+    if (url.includes("/analysis/")) return [404, { detail: "Not found" }];
       if (url.endsWith("/capabilities")) return [200, caps];
       if (url.includes("/disclosures"))
         return [200, { source: "codal.ir", note: "n", items: [{
@@ -228,6 +239,62 @@ describe("Iranian instrument page", () => {
   });
 });
 
+describe("Technical analysis panel", () => {
+  const technical: Technical = {
+    instrument_id: 7, timeframe: "1d", adjusted: false, as_of: "2026-10-16T00:00:00+00:00",
+    bars_used: 900, freshness: "fresh", last_close: 1.8, source_notes: [],
+    warnings: ["Only 900 bars: SMA200 and long-horizon context are unavailable."],
+    indicators: [{ name: "RSI", params: "14 (Wilder)", value: 61.2, unit: "" },
+                 { name: "SMA", params: "200", value: null, unit: "" }],
+    trend: { label: "uptrend", strength: "strong", evidence: ["close above SMA50 (1.8 vs 1.5)"] },
+    momentum: { label: "positive", strength: null, evidence: ["RSI(14) 61.2"] },
+    volatility: { atr14: 0.1, atr_pct: 5.5, realized_vol_20: 0.4, annualized: true, periods_per_year: 365 },
+    volume: { available: true, relative_volume_20: 1.3 },
+    levels: [{ price: 1.6, kind: "support", touches: 3, last_touch: "2026-10-01T00:00:00+00:00", distance_pct: -11.1 }],
+    breakouts: [{ ts: "2026-10-10T00:00:00+00:00", direction: "up", level: 1.7, status: "failed", bars_since: 4 }],
+    relative_strength: { benchmark: "SPY", excess_return_pct: { "20": 2.5, "60": null } },
+    liquidity: { avg_traded_value_20: 1000, currency: "USDT", note: "n" },
+    overlays: { sma20: [{ t: 1_760_000_000, v: 1.2 }], rsi14: [{ t: 1_760_000_000, v: 61 }] },
+  };
+  const mtf: Mtf = { agreement: "aligned: uptrend", timeframes: [
+    { timeframe: "1d", trend: technical.trend, bars: 900, freshness: "fresh" }] };
+
+  it("shows conclusions, warnings, levels and breakouts; evidence on demand", async () => {
+    mockFetch((url) => {
+      if (url.startsWith("/api/health")) return [200, healthy];
+      if (url.endsWith("/capabilities")) return [200, cryptoCaps];
+      if (url.includes("/analysis/technical")) return [200, technical];
+      if (url.includes("/analysis/mtf")) return [200, mtf];
+      if (url.includes("/bars")) return [200, series()];
+      if (url.startsWith("/api/instruments/7")) return [200, inst];
+      return [404, { detail: "Not found" }];
+    });
+    renderWithProviders(<App />, "/instruments/7");
+    expect(await screen.findByText("Technical analysis (1d)")).toBeInTheDocument();
+    expect(screen.getByText("aligned: uptrend")).toBeInTheDocument();
+    expect(screen.getByText(/SMA200 and long-horizon context are unavailable/)).toBeInTheDocument();
+    expect(screen.getByText(/support 1.6 \(-11.1%, 3 touches\)/)).toBeInTheDocument();
+    expect(screen.getByText("failed")).toBeInTheDocument();
+    expect(screen.getByText(/vs SPY: 20b \+2.5pp · 60b —/)).toBeInTheDocument();
+    expect(screen.getByText("n/a (insufficient history)")).toBeInTheDocument();
+    expect(screen.getByText("calculated, not predicted", { exact: false })).toBeInTheDocument();
+  });
+
+  it("contains a malformed analysis response instead of crashing the page", async () => {
+    mockFetch((url) => {
+      if (url.startsWith("/api/health")) return [200, healthy];
+      if (url.endsWith("/capabilities")) return [200, cryptoCaps];
+      if (url.includes("/analysis/")) return [200, { unexpected: true }];
+      if (url.includes("/bars")) return [200, series()];
+      if (url.startsWith("/api/instruments/7")) return [200, inst];
+      return [404, { detail: "Not found" }];
+    });
+    renderWithProviders(<App />, "/instruments/7");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Technical analysis failed to render");
+    expect(screen.getByTestId("price-chart")).toBeInTheDocument();
+  });
+});
+
 describe("Vendor instrument (Yahoo)", () => {
   it("shows source notes, exchange and unknown freshness honestly", async () => {
     const sap: Instrument = { ...inst, id: 11, symbol: "SAP.DE", name: "SAP SE", exchange: "XETRA",
@@ -240,6 +307,8 @@ describe("Vendor instrument (Yahoo)", () => {
       notes: caps.notes, note: "Closed bars only. Freshness unknown: no trading calendar for this market." });
     mockFetch((url) => {
       if (url.startsWith("/api/health")) return [200, healthy];
+      if (url.includes("/analysis/")) return [404, { detail: "Not found" }];
+    if (url.includes("/analysis/")) return [404, { detail: "Not found" }];
       if (url.endsWith("/capabilities")) return [200, caps];
       if (url.includes("/bars")) return [200, s];
       if (url.startsWith("/api/instruments/11")) return [200, sap];
@@ -258,6 +327,8 @@ describe("Data sources page", () => {
   it("adds a Yahoo symbol and links to it", async () => {
     const fetchMock = mockFetch((url) => {
       if (url.startsWith("/api/health")) return [200, healthy];
+      if (url.includes("/analysis/")) return [404, { detail: "Not found" }];
+    if (url.includes("/analysis/")) return [404, { detail: "Not found" }];
       if (url.includes("/venues/yahoo/instruments"))
         return [200, { ...inst, id: 12, symbol: "MSFT", name: "Microsoft Corporation" }];
       return [200, [{ code: "yahoo", name: "Yahoo Finance", note: "n", enabled: true, instruments: 0 }]];
@@ -280,6 +351,8 @@ describe("Data sources page", () => {
   it("checks reachability and shows the classified error", async () => {
     mockFetch((url) => {
       if (url.startsWith("/api/health")) return [200, healthy];
+      if (url.includes("/analysis/")) return [404, { detail: "Not found" }];
+    if (url.includes("/analysis/")) return [404, { detail: "Not found" }];
       if (url.endsWith("/check"))
         return [200, { code: "kucoin", ok: false, latency_ms: 812, error_kind: "unreachable", error: "403" }];
       return [200, venues];
