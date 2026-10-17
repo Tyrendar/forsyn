@@ -118,6 +118,32 @@ available, and never interpolate gaps. Volatility is annualized from the market'
   and warnings. Every run is stored with its inputs, data range and code version.
 - Backtests describe the past under stated assumptions. They are not forecasts.
 
+## AI providers (LLM infrastructure)
+
+Free tiers only; the analytics never depend on them. Add one or more keys to `.env` (see
+`.env.example`), restart the backend, then open **AI providers**. There you can check each
+provider's reachability and confirmed models, run a self-test, and inspect the failover log.
+
+- **Routing:** each task picks the best eligible model (configured, reachable, model confirmed
+  by the provider's live list, circuit closed, within RPM/RPD budgets, big enough context), then
+  falls back in quality order. Strong tasks may fall back to fast models; fast tasks never
+  escalate.
+- **Retries:** bounded per model, exponential backoff with jitter, `Retry-After` honoured (up
+  to 20 s), and global caps of 8 attempts and 180 s.
+- **Circuit breakers:** auth/forbidden errors pause a model until re-checked; repeated transient
+  failures pause it with growing cooldowns.
+- **Structured output:** JSON validated with Pydantic, one repair round, then the next model.
+- **Paid models (opt-in only):** Z.ai's larger GLM models, DeepSeek and Kimi are supported.
+  They need both `FORSYN_LLM_FREE_ONLY=false` and the provider listed in
+  `FORSYN_LLM_PAID_PROVIDERS`, with a per-provider daily token cap. Free models are tried
+  first unless `FORSYN_LLM_PREFER_FREE=false`.
+- **Custom providers:** any OpenAI-compatible API via `FORSYN_LLM_CUSTOM_PROVIDERS` (JSON). Its
+  models count as paid unless declared free. Invalid entries are ignored and shown on the AI
+  providers page.
+- **Durable workflows:** task state lives in the database. If no provider is available, the
+  task is marked failed and the run *incomplete*, never fabricated. **Resume** re-runs only
+  unfinished steps, and runs interrupted by a restart become resumable.
+
 ## Data integrity rules
 
 No fabricated market data. All data is labeled with its source and retrieval time, and

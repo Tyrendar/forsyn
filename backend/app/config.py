@@ -37,6 +37,18 @@ class Settings(BaseSettings):
     yahoo: bool = Field(True, alias="FORSYN_YAHOO")
     yahoo_symbols: list[str] | None = Field(None, alias="FORSYN_YAHOO_SYMBOLS")
 
+    # LLM providers. Keys are read by env-var name (see app/llm/catalog.py) from the process
+    # environment or .env; they stay in the backend and are never logged or returned.
+    llm_free_only: bool = Field(True, alias="FORSYN_LLM_FREE_ONLY")
+    # Paid models need BOTH llm_free_only=false AND the provider listed here.
+    llm_paid_providers: list[str] = Field([], alias="FORSYN_LLM_PAID_PROVIDERS")
+    llm_paid_daily_tokens: int = Field(200_000, ge=0, alias="FORSYN_LLM_PAID_DAILY_TOKENS")
+    llm_prefer_free: bool = Field(True, alias="FORSYN_LLM_PREFER_FREE")
+    llm_custom_providers: list[dict] = Field([], alias="FORSYN_LLM_CUSTOM_PROVIDERS")
+    ollama_enabled: bool = Field(False, alias="OLLAMA_ENABLED")
+    # How long a reachability probe result is trusted (re-check after toggling a VPN).
+    llm_probe_ttl_s: int = Field(300, alias="FORSYN_LLM_PROBE_TTL_S")
+
 
 @lru_cache
 def get_settings() -> Settings:

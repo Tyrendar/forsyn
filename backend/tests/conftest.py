@@ -7,6 +7,7 @@ Set TEST_DATABASE_URL to an empty PostgreSQL database to run them against Postgr
 
 import os
 from collections.abc import Iterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 import pytest
@@ -51,6 +52,11 @@ def session(engine: Engine) -> Iterator[Session]:
         yield s
 
 
+@asynccontextmanager
+async def _no_lifespan(_app):
+    yield
+
+
 @pytest.fixture
 def client(engine: Engine) -> Iterator[TestClient]:
     factory = sessionmaker(bind=engine, expire_on_commit=False)
@@ -60,6 +66,7 @@ def client(engine: Engine) -> Iterator[TestClient]:
             yield s
 
     app.dependency_overrides[get_session] = _session
+    app.router.lifespan_context = _no_lifespan  # never touch the real database from tests
     with TestClient(app) as c:
         yield c
     app.dependency_overrides.clear()

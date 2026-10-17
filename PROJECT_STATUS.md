@@ -1,6 +1,6 @@
 # Project status
 
-_Last updated: 2026-10-17 · Current milestone: **6 — Quant engine and backtesting (complete, not yet committed)**_
+_Last updated: 2026-10-17 · Current milestone: **7 — LLM infrastructure (complete, verified live with Z.ai; not yet committed)**_
 
 ## Confirmed requirements (from discovery, 2026-10-17)
 
@@ -24,8 +24,8 @@ _Last updated: 2026-10-17 · Current milestone: **6 — Quant engine and backtes
 | 4 | Other adapters: intl equities, gold, forex | ✅ done |
 | 5 | Technical analysis | ✅ done |
 | 6 | Quant engine and backtesting | ✅ done |
-| 7 | LLM infrastructure | next |
-| 8 | Specialist agents | — |
+| 7 | LLM infrastructure | ✅ done |
+| 8 | Specialist agents | next |
 | 9 | Investment board | — |
 | 10 | Trade planning and risk gate | — |
 | 11 | Paper trading and monitoring | — |
@@ -395,11 +395,134 @@ gold. USD/IRR: free market via TGJU.
 - IRR results are nominal; no inflation or USD/IRR deflation built in yet.
 - Backtests run synchronously (bounded to 20k bars). A job queue comes with M7.
 
+## Milestone 7: LLM infrastructure
+
+**User decisions (2026-10-17):** start with Mistral and support every free provider, routing to
+the best answers available. VPN handling is automatic: providers are probed (cached 5 min,
+"Re-check" button), and the best reachable models are used, so blocked ones are used when the
+VPN is on and skipped when it's off. No local model download for now. Free-tier training on
+prompts is acceptable for market analysis.
+
+**Discovery (dev machine, no VPN, no keys):**
+- Groq, OpenRouter, NVIDIA and Cerebras returned 403 (OpenRouter's public model list said
+  "Access denied by security policy", which indicates geo-blocking).
+- Mistral and Cloudflare are reachable. Gemini needs a key to tell. GitHub Models and the
+  Hugging Face router are reachable.
+- Ollama is installed and running, but no model is downloaded.
+- Catalog: https://github.com/mnfst/awesome-free-llm-apis (fetched). Its model IDs and limits
+  are treated as candidates only.
+
+**Built**
+- `app/llm/catalog.py`: Gemini, Groq, Mistral, Cloudflare, GitHub Models, OpenRouter (`:free`
+  only) and Ollama, each with candidate models, tiers, our quality ranking, documented limits,
+  data-use and free-tier notes, and key URLs.
+- `app/llm/client.py`: one OpenAI-compatible client with error classification (timeout,
+  unreachable, rate_limited, auth, forbidden, not_found, bad_request, server,
+  malformed_output). It parses `Retry-After` (seconds or HTTP date) and
+  `x-ratelimit-reset-*` ("1m2.5s", "450ms"), and lists live models per provider.
+- `app/llm/gateway.py`: probing with a cached TTL. A model is used only if the provider's live
+  list confirms it.
+  - Eligibility filters: configured, reachable, confirmed, circuit closed, within RPM/RPD/
+    account limits (counted from `llm_calls`, rolling 24h), context size.
+  - Bounded retries with backoff, jitter and `Retry-After`; global attempt and time caps;
+    per-provider concurrency limit; circuit breakers.
+  - Structured output via Pydantic, with a repair round and failover.
+  - Keys are never logged or returned.
+- `app/workflow/engine.py`: durable runs and tasks with dependencies, idempotency keys (no
+  duplicate runs), an in-process duplicate-execution guard, one attempt per task per execution
+  (resume retries), and recovery of interrupted runs at startup. A readable failover summary is
+  stored on failed tasks.
+- `llm_selftest` workflow (probe, then fast and strong structured checks with a deterministic
+  answer check). Migration `0006`: `llm_calls`, `llm_provider_state`, `workflow_runs`,
+  `workflow_tasks`.
+- API: `/api/llm/providers`, `POST /api/llm/providers/check`, `/api/llm/calls`,
+  `POST /api/workflows/selftest`, `/api/workflows`, `/api/workflows/{id}`,
+  `POST /api/workflows/{id}/resume`.
+- UI: **AI providers** page (status, required env var names, confirmed models, limits, 24h
+  usage, circuit state, data-use notes, re-check, self-test with resume, failover log).
+
+**Tests (executed 2026-10-17)**
+- Backend: 136 passed, 5 skipped (live) on **SQLite and PostgreSQL**. The LLM suite uses a
+  scripted fake HTTP layer and covers:
+  - probing and verification, TTL caching, routing to the best model, and fallback when
+    geo-blocked;
+  - 5xx failover with bounded retries and backoff, `Retry-After` honoured vs too long;
+  - auth error opening the circuit, budget exhaustion, the global attempt cap, and the
+    no-fabrication error when all providers fail;
+  - tier fallback, JSON repair then failover, and keys never leaking (only sent to their own
+    provider);
+  - a workflow that is incomplete during an outage and then resumes, without re-running the
+    completed step and without a retry storm;
+  - idempotency, crash recovery, and the API never exposing keys.
+- Frontend: 23 passed; `tsc` clean; build OK.
+- Live (no keys): all providers report "no key set". The self-test ends **incomplete** with a
+  clear reason and can be resumed. The console was clean.
+
+**Not yet verified (needs a key):** a real completion through any provider, live model-ID
+confirmation, real rate-limit headers, and Gemini's location restriction. Add `MISTRAL_API_KEY`
+(and optionally Gemini/Groq for use with VPN), restart, then use Re-check and Run self-test.
+
+**Extension (user request, 2026-10-17): more providers and paid options**
+- Added Z.ai (GLM-4.7/4.5-Flash free, GLM-5.3 paid), DeepSeek (reasoner/chat, paid) and Moonshot
+  Kimi (paid). Reachability without VPN: Z.ai and DeepSeek reachable (401 = needs key);
+  Moonshot's international endpoint is blocked (403), so it needs the VPN.
+- Paid policy: free-only by default. A paid model is used only if `FORSYN_LLM_FREE_ONLY=false`
+  AND its provider is in `FORSYN_LLM_PAID_PROVIDERS`, with a daily token cap per provider
+  (default 200k, counted from `llm_calls`). Free models are tried first by default
+  (`FORSYN_LLM_PREFER_FREE`).
+- Custom OpenAI-compatible providers via `FORSYN_LLM_CUSTOM_PROVIDERS` (validated JSON;
+  clashes and invalid entries are reported). Custom models count as **paid unless declared
+  free**.
+- Keys are now looked up by env-var name (process env, then `.env`), so custom providers need
+  no code change. Key values are still never logged or returned.
+- `GET /api/llm/policy`. The UI shows a cost-policy card, paid badges and ignored config.
+- Tests: 7 new backend tests (paid blocked by default, both opt-ins required, prefer-free vs
+  best-answers ordering, token cap, custom provider routing and key isolation, custom default
+  paid, policy endpoint) and 1 new frontend test.
+- Not verified live: no keys for these providers yet. Model IDs (e.g. `glm-5.3`, `kimi-k3`) are
+  candidates until the provider's live list confirms them; unconfirmed models are never used.
+- No price table is built in (prices change); spending is bounded by the token cap. Check
+  provider pricing yourself before enabling paid use.
+
+**Live verification with Z.ai (2026-10-17, user's key, no VPN)**
+- The key was on a commented-out line in `.env` with the example's trailing comment. The line was
+  uncommented and the comment stripped; the value was never printed.
+- `/models` authenticated, but Z.ai omits its free models from the list: it returned
+  glm-4.5/4.5-air/4.6/4.7/5/5-turbo/5.1/5.2/5.3/5.3-flash/5.3-flashx.
+- Z.ai's pricing page (docs.z.ai/guides/overview/pricing) confirms GLM-4.7-Flash and
+  GLM-4.5-Flash are **free**. Everything else is paid, e.g. GLM-5.3 at \$1.40/M input and
+  GLM-5.3-Flash at \$0.15/\$0.50 ("limited-time free" applies to cache storage only).
+- New: models marked `listed=False` are confirmed by a 1-token test call, **only if free**
+  (paid models are never test-called). An empty reply from a reasoning model counts as
+  confirmed. Probe calls are recorded in `llm_calls`. 2 new tests.
+- Result: all 3 GLM candidates confirmed; `glm-5.3` is paid and excluded under free-only.
+  Self-test **completed**: fast and strong checks answered correctly (17 + 25 = 42, Tehran) and
+  passed schema validation.
+- Real failover observed: `glm-4.7-flash` returned 429 code 1305 ("service may be temporarily
+  overloaded", server-side, not our quota) three times, then the gateway used `glm-4.5-flash`.
+  Latency of the free models is 10–20 s.
+- Backend tests: 145 passed.
+
+**Bugs found and fixed during M7**
+- The workflow engine retried a failed task up to the cap within a single execution (a retry
+  storm that left nothing for resume).
+- Tests would have run startup recovery against the real database; the test client now uses a
+  no-op lifespan.
+- Millisecond rate-limit reset headers ("450ms") weren't parsed.
+
+**Limitations**
+- Model quality ranking is our judgement, not a benchmark. Documented limits are unverified
+  until observed; budgets count our own calls only (other apps sharing a key are invisible).
+- Token-per-minute limits aren't enforced (only requests). Cloudflare's neuron budget isn't
+  modelled; it's handled through its 429 responses.
+- No response caching yet (planned with the agents in M8, keyed on inputs and data timestamps).
+- Workers are in-process threads (single-user deployment); no external queue.
+
 ## Next step
 
-Milestone 7: LLM infrastructure. Verify current free-tier providers and models (Groq, Gemini,
-OpenRouter free models, Cloudflare Workers AI, NVIDIA NIM, local Ollama) from this machine, a
-common provider interface, free-only enforcement, shared quota and rate-limit budgets, retries
-with backoff/jitter and Retry-After, circuit breakers, structured outputs validated with
-Pydantic, durable workflow/task state with resumption, and usage/latency/failure observability.
-This needs at least one free API key from the user.
+1. Optional: add more keys (e.g. Mistral; Gemini or Groq for use with VPN) for stronger models
+   and more fallback depth.
+2. Milestone 8: specialist agents (fundamental, technical, quantitative). Each gets
+   deterministic evidence packs from M3–M6, independent runs, Pydantic-validated reports with
+   evidence references, confidence, assumptions and missing data, persisted per analysis run,
+   and cached on identical inputs.

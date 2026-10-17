@@ -311,6 +311,66 @@ export interface QuantStats {
   warnings: string[];
 }
 
+export interface LlmModel {
+  id: string;
+  tier: "strong" | "fast";
+  quality: number;
+  context: number;
+  rpm: number | null;
+  rpd: number | null;
+  verified: boolean;
+  paid?: boolean;
+  circuit_open: boolean;
+  usage_24h: { calls: number; errors: number; avg_latency_ms?: number | null };
+}
+
+export interface LlmProvider {
+  code: string;
+  name: string;
+  configured: boolean;
+  key_env: string;
+  extra_env: string[];
+  status: string;
+  checked_at: string | null;
+  detail: string | null;
+  models: LlmModel[];
+  data_use: string;
+  free_note: string;
+  keys_url: string;
+  custom?: boolean;
+}
+
+export interface LlmPolicy {
+  free_only: boolean;
+  prefer_free: boolean;
+  paid_providers_enabled: string[];
+  paid_daily_token_cap: number;
+  paid_tokens_24h: Record<string, number>;
+  config_errors: string[];
+}
+
+export interface LlmCallRow {
+  at: string;
+  provider: string;
+  model: string;
+  task: string;
+  status: string;
+  error_kind: string | null;
+  http_status: number | null;
+  latency_ms: number | null;
+  tokens: number;
+}
+
+export interface WorkflowRunOut {
+  id: number;
+  kind: string;
+  status: string;
+  error: string | null;
+  created_at: string | null;
+  tasks: { name: string; status: string; attempts: number; provider: string | null; model: string | null;
+           error: string | null; output: Record<string, unknown> | null }[];
+}
+
 export class ApiError extends Error {
   constructor(
     public status: number,
@@ -407,6 +467,13 @@ export const api = {
   syncVenue: (code: string) => request<SyncResult>("POST", `/marketdata/venues/${code}/sync`),
   addInstrument: (code: string, symbol: string) =>
     request<Instrument>("POST", `/marketdata/venues/${code}/instruments`, { symbol }),
+  llmProviders: () => get<LlmProvider[]>("/llm/providers"),
+  llmPolicy: () => get<LlmPolicy>("/llm/policy"),
+  llmCheck: () => request<LlmProvider[]>("POST", "/llm/providers/check"),
+  llmCalls: () => get<LlmCallRow[]>("/llm/calls", { limit: "50" }),
+  runSelftest: () => request<WorkflowRunOut>("POST", "/workflows/selftest"),
+  workflow: (id: number) => get<WorkflowRunOut>(`/workflows/${id}`),
+  resumeWorkflow: (id: number) => request<WorkflowRunOut>("POST", `/workflows/${id}/resume`),
   checkCodal: () => request<VenueCheck>("POST", "/disclosures/check"),
   disclosures: (id: number) =>
     get<{ items: Disclosure[]; source: string; note: string }>(`/instruments/${id}/disclosures`),

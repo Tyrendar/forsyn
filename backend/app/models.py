@@ -234,3 +234,80 @@ class BacktestRun(Base):
     code_version: Mapped[str | None] = mapped_column(String(64))
     result: Mapped[dict] = mapped_column(JSON)  # metrics, benchmark, regimes, walk-forward, ...
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class LlmCall(Base):
+    """One request to an LLM provider (successful or not): observability and quota accounting."""
+
+    __tablename__ = "llm_calls"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    provider: Mapped[str] = mapped_column(String(32), index=True)
+    model: Mapped[str] = mapped_column(String(128))
+    task: Mapped[str] = mapped_column(String(64))
+    workflow_task_id: Mapped[int | None] = mapped_column(
+        ForeignKey("workflow_tasks.id", ondelete="SET NULL"), index=True
+    )
+    status: Mapped[str] = mapped_column(String(16))  # ok | error
+    error_kind: Mapped[str | None] = mapped_column(String(32))
+    http_status: Mapped[int | None] = mapped_column(Integer)
+    latency_ms: Mapped[int | None] = mapped_column(Integer)
+    prompt_tokens: Mapped[int | None] = mapped_column(Integer)
+    completion_tokens: Mapped[int | None] = mapped_column(Integer)
+
+
+class LlmProviderState(Base):
+    """Last reachability probe and the model IDs the provider confirmed for our key."""
+
+    __tablename__ = "llm_provider_state"
+
+    provider: Mapped[str] = mapped_column(String(32), primary_key=True)
+    status: Mapped[str] = mapped_column(String(24))  # ok|auth|forbidden|unreachable|not_configured
+    checked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    verified_models: Mapped[list] = mapped_column(JSON, default=list)
+    detail: Mapped[str | None] = mapped_column(Text)
+
+
+class WorkflowRun(Base):
+    """A durable multi-step job. The idempotency key prevents duplicate runs of the same work."""
+
+    __tablename__ = "workflow_runs"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    kind: Mapped[str] = mapped_column(String(32))
+    subject: Mapped[str | None] = mapped_column(String(128))
+    idempotency_key: Mapped[str] = mapped_column(String(200), unique=True)
+    status: Mapped[str] = mapped_column(
+        String(16), index=True
+    )  # pending|running|completed|incomplete
+    input: Mapped[dict] = mapped_column(JSON, default=dict)
+    error: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+    tasks: Mapped[list["WorkflowTask"]] = relationship(
+        back_populates="run", order_by="WorkflowTask.id", cascade="all, delete-orphan"
+    )
+
+
+class WorkflowTask(Base):
+    __tablename__ = "workflow_tasks"
+    __table_args__ = (UniqueConstraint("run_id", "name"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    run_id: Mapped[int] = mapped_column(
+        ForeignKey("workflow_runs.id", ondelete="CASCADE"), index=True
+    )
+    name: Mapped[str] = mapped_column(String(64))
+    depends_on: Mapped[list] = mapped_column(JSON, default=list)
+    status: Mapped[str] = mapped_column(String(16))  # pending|running|completed|failed
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    output: Mapped[dict | None] = mapped_column(JSON)
+    error: Mapped[str | None] = mapped_column(Text)
+    provider: Mapped[str | None] = mapped_column(String(32))
+    model: Mapped[str | None] = mapped_column(String(128))
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    run: Mapped[WorkflowRun] = relationship(back_populates="tasks")

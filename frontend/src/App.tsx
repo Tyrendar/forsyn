@@ -4,6 +4,7 @@ import { HealthIndicator } from "@/components/HealthIndicator";
 import { cn } from "@/lib/utils";
 import { DashboardPage } from "@/pages/DashboardPage";
 import { InstrumentsPage } from "@/pages/InstrumentsPage";
+import { ProvidersPage } from "@/pages/ProvidersPage";
 import { SourcesPage } from "@/pages/SourcesPage";
 
 // Code-split: the charting library is only downloaded when a chart page is opened.
@@ -18,6 +19,7 @@ const NAV = [
   { to: "/", label: "Dashboard" },
   { to: "/instruments", label: "Instruments" },
   { to: "/sources", label: "Data sources" },
+  { to: "/ai", label: "AI providers" },
 ];
 
 function Layout() {
@@ -64,6 +66,7 @@ export function App() {
         <Route path="instruments/:id" element={<InstrumentDetailPage />} />
         <Route path="instruments/:id/backtest" element={<BacktestPage />} />
         <Route path="sources" element={<SourcesPage />} />
+        <Route path="ai" element={<ProvidersPage />} />
         <Route path="*" element={<p className="text-sm">Page not found.</p>} />
       </Route>
     </Routes>
