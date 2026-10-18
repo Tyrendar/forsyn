@@ -40,7 +40,7 @@ const board = (status: string, decided: boolean): BoardRun => ({
 describe("Investment board panel", () => {
   it("shows the decision first and keeps unresolved disagreements", async () => {
     mockFetch(() => [200, board("completed", true)]);
-    renderWithProviders(<BoardPanel analysis={analysis} />);
+    renderWithProviders(<BoardPanel analysis={analysis} instrumentId={7} />);
     expect(await screen.findByText("WAIT")).toBeInTheDocument();
     expect(screen.getByText(/confidence 45% · weeks/)).toBeInTheDocument();
     expect(screen.getByText("Unresolved disagreements")).toBeInTheDocument();
@@ -52,13 +52,13 @@ describe("Investment board panel", () => {
 
   it("offers to convene when no board exists, and never invents a decision when incomplete", async () => {
     const calls = mockFetch((url) => [200, url.endsWith("/board") ? null : board("pending", false)]);
-    renderWithProviders(<BoardPanel analysis={analysis} />);
+    renderWithProviders(<BoardPanel analysis={analysis} instrumentId={7} />);
     fireEvent.click(await screen.findByRole("button", { name: "Convene board" }));
     await screen.findByText("Convene board");
     expect(calls.mock.calls.some(([, init]) => init?.method === "POST")).toBe(true);
 
     mockFetch(() => [200, board("incomplete", false)]);
-    renderWithProviders(<BoardPanel analysis={analysis} />);
+    renderWithProviders(<BoardPanel analysis={analysis} instrumentId={7} />);
     expect(await screen.findByText(/Board incomplete: no AI provider/)).toBeInTheDocument();
     expect(screen.queryByText("WAIT")).toBeNull();
     expect(screen.getByRole("button", { name: "Resume board" })).toBeInTheDocument();

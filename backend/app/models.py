@@ -362,3 +362,34 @@ class BoardReview(Base):
     provider: Mapped[str | None] = mapped_column(String(32))
     model: Mapped[str | None] = mapped_column(String(128))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class RiskSettingsRow(Base):
+    """The single user's risk settings (validated by app.trading.settings.RiskSettings)."""
+
+    __tablename__ = "risk_settings"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    values: Mapped[dict] = mapped_column(JSON)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class TradePlan(Base):
+    """A deterministic conditional plan plus the independent risk gate's verdict."""
+
+    __tablename__ = "trade_plans"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    instrument_id: Mapped[int] = mapped_column(
+        ForeignKey("instruments.id", ondelete="CASCADE"), index=True
+    )
+    board_review_id: Mapped[int | None] = mapped_column(
+        ForeignKey("board_reviews.id", ondelete="SET NULL")
+    )
+    status: Mapped[str] = mapped_column(String(16))  # plan | no_trade
+    direction: Mapped[str | None] = mapped_column(String(8))
+    approved: Mapped[bool] = mapped_column(Boolean)
+    plan: Mapped[dict] = mapped_column(JSON)
+    risk: Mapped[dict] = mapped_column(JSON)
+    settings: Mapped[dict] = mapped_column(JSON)  # snapshot used for sizing and the gate
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

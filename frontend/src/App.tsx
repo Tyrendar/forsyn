@@ -5,6 +5,7 @@ import { cn } from "@/lib/utils";
 import { DashboardPage } from "@/pages/DashboardPage";
 import { InstrumentsPage } from "@/pages/InstrumentsPage";
 import { ProvidersPage } from "@/pages/ProvidersPage";
+import { RiskPage } from "@/pages/RiskPage";
 import { SourcesPage } from "@/pages/SourcesPage";
 
 // Code-split: the charting library is only downloaded when a chart page is opened.
@@ -20,6 +21,7 @@ const NAV = [
   { to: "/instruments", label: "Instruments" },
   { to: "/sources", label: "Data sources" },
   { to: "/ai", label: "AI providers" },
+  { to: "/risk", label: "Risk" },
 ];
 
 function Layout() {
@@ -67,6 +69,7 @@ export function App() {
         <Route path="instruments/:id/backtest" element={<BacktestPage />} />
         <Route path="sources" element={<SourcesPage />} />
         <Route path="ai" element={<ProvidersPage />} />
+        <Route path="risk" element={<RiskPage />} />
         <Route path="*" element={<p className="text-sm">Page not found.</p>} />
       </Route>
     </Routes>

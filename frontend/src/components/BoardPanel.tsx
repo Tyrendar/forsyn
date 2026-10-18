@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { Card, CardTitle } from "@/components/ui/card";
 import { Chips, CitedList, Plain } from "@/components/Evidence";
+import { TradePlanPanel } from "@/components/TradePlanPanel";
 import { type AgentRun, type BoardCase, type BoardFinding, type BoardRun, api } from "@/lib/api";
 import { cn } from "@/lib/utils";
 
@@ -59,7 +60,7 @@ function Findings({ title, items, lookup }: { title: string; items?: BoardFindin
 
 /** Adversarial investment board on a completed analysis: bull vs bear, review, clarifications,
  * one rebuttal round and a final synthesis that keeps unresolved disagreements. */
-export function BoardPanel({ analysis }: { analysis: AgentRun }) {
+export function BoardPanel({ analysis, instrumentId }: { analysis: AgentRun; instrumentId: number }) {
   const qc = useQueryClient();
   const key = ["board", analysis.id];
   const board = useQuery({
@@ -147,8 +148,8 @@ export function BoardPanel({ analysis }: { analysis: AgentRun }) {
           <Plain title="Invalidation conditions" items={s.invalidation_conditions} />
           <Plain title="What would change the decision" items={s.what_would_change_decision} />
           <p className="text-xs text-muted-foreground">
-            Board synthesis via {d.provider}/{d.model}. A research decision, not investment advice; trade
-            plans and the independent risk gate come later.
+            Board synthesis via {d.provider}/{d.model}. A research decision, not investment advice; any trade
+            plan below must still pass the independent risk gate.
           </p>
         </Card>
       )}
@@ -189,6 +190,7 @@ export function BoardPanel({ analysis }: { analysis: AgentRun }) {
           )}
         </details>
       )}
+      {d && <TradePlanPanel instrumentId={instrumentId} />}
     </div>
   );
 }

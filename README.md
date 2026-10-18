@@ -187,6 +187,32 @@ Deterministic guards enforce the rules:
 Identical analyst reports reuse the previous board. If models are unavailable, the board stays
 incomplete and resumable, and no decision is made.
 
+## Trade plans and the risk gate
+
+Set your limits on the **Risk** page. Nothing is pre-filled, and until the limits are set the
+gate vetoes every plan. The limits are:
+- paper capital per quote currency;
+- risk per trade, max position, total exposure and leverage;
+- minimum reward-to-risk after costs;
+- liquidity cap;
+- optional entry-validity and max-holding sessions.
+
+On an instrument page, **Build trade plan** turns the latest board decision into a deterministic
+conditional plan (no AI involved):
+- entry zone, stop and targets from computed support/resistance or ATR (each labelled);
+- reward-to-risk before and after costs;
+- a position size bounded by your limits;
+- cancellation rules, recent filings and limitations.
+
+WAIT / NO TRADE produce no plan. An **independent risk gate** re-reads the latest data,
+recomputes risk and reward-to-risk itself, and can veto any plan. It checks:
+- settings, data freshness, and whether the decision and plan are current;
+- executable prices, TSETMC limit-queue sessions and short availability;
+- stop validity, target direction and reward-to-risk;
+- risk per trade, position size, leverage, exposure and liquidity.
+
+Nothing is executed. Paper trading comes next, and live trading is not implemented.
+
 ## Data integrity rules
 
 No fabricated market data. All data is labeled with its source and retrieval time, and

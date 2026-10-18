@@ -163,7 +163,7 @@ export function AnalystsPanel({ id }: { id: number }) {
           ) : null;
         })}
       </div>
-      {r?.status === "completed" && <BoardPanel analysis={r} />}
+      {r?.status === "completed" && <BoardPanel analysis={r} instrumentId={id} />}
     </Card>
   );
 }

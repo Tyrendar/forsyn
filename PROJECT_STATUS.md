@@ -1,6 +1,6 @@
 # Project status
 
-_Last updated: 2026-10-17 · Current milestone: **9 — Investment board (complete, not yet committed)**_
+_Last updated: 2026-10-18 · Current milestone: **10 — Trade planning and risk gate (complete, not yet committed)**_
 
 ## Confirmed requirements (from discovery, 2026-10-17)
 
@@ -27,8 +27,8 @@ _Last updated: 2026-10-17 · Current milestone: **9 — Investment board (comple
 | 7 | LLM infrastructure | ✅ done |
 | 8 | Specialist agents | ✅ done |
 | 9 | Investment board | ✅ done |
-| 10 | Trade planning and risk gate | next |
-| 11 | Paper trading and monitoring | — |
+| 10 | Trade planning and risk gate | ✅ done |
+| 11 | Paper trading and monitoring | next |
 | 12 | Hardening | — |
 
 ## Milestone 1: Foundation
@@ -679,9 +679,88 @@ confirmation, real rate-limit headers, and Gemini's location restriction. Add `M
 - The guards enforce grounding and consistency, not good judgement.
 - The board makes no trade plan. Entries, stops, sizing and the independent risk veto are M10.
 
+## Milestone 10: Trade planning and risk gate
+
+**Built** (fully deterministic; no LLM)
+- `app/trading/settings.py`: `RiskSettings`, validated with bounds. Capital per quote currency
+  (rials for Iranian stocks). Required limits: risk per trade %, max position %, max total
+  exposure %, max leverage, min reward-to-risk after costs, and max % of the 20-day average
+  traded value. Optional: allow-short, entry-valid sessions, max-holding sessions. **No
+  defaults**: missing values veto every plan.
+- `app/trading/planner.py`: a plan is produced only for a board LONG/SHORT decision.
+  - Entry: zone within 0.5 ATR of the last close.
+  - Stop: 0.5 ATR beyond the nearest support/resistance within 3 ATR, else 2 ATR.
+  - Targets: the next 1–2 opposite levels at least 0.5 ATR away, else 2/3 ATR. Each level states
+    its method.
+  - Unit economics: venue costs per side, TSE sales tax on sells, and perpetual funding for longs
+    over max-holding (funding a short might receive is not counted).
+  - Size: the minimum of the risk-per-trade, max-position, leverage (1x for unmargined
+    instruments) and liquidity caps, rounded down (1 unit, or 1e-8 for crypto). The binding cap
+    is reported.
+  - Also: cancellation rules, the board's invalidation conditions, recent Codal filings (no
+    forward calendar is connected) and limitations.
+  - Holding period is **not estimated** (no validated evidence); the time exit uses the user's
+    setting.
+- `app/trading/risk.py`: the **independent gate**. It reloads market data and recomputes
+  economics from the plan's levels instead of trusting the planner's numbers. Veto checks:
+  - settings configured; data fresh; plan uses the latest bar; the board decision covers the
+    latest bar;
+  - executable prices (TGJU vetoed); TSETMC last session not locked at a single price (limit
+    queue); short available at the venue *and* allowed by the user;
+  - stop on the protective side and at least 0.5 ATR away; targets in the trade direction;
+    reward-to-risk after costs at or above the minimum;
+  - quantity > 0; loss at stop incl. costs within budget; position limit; leverage;
+    total exposure; liquidity.
+
+  Warnings: Yahoo data may be delayed; FX liquidity is assumed; exit timing not configured.
+- Migration `0009`: `risk_settings` (single row) and `trade_plans`, which store the plan, the
+  gate verdict and a snapshot of the settings used.
+- API: `GET/PUT /api/risk/settings`, `POST /api/instruments/{id}/trade-plan`,
+  `GET /api/instruments/{id}/trade-plans`.
+- UI:
+  - a **Risk** page (empty form; it lists the missing limits);
+  - a **Trade plan & risk gate** section under the board: the APPROVED/VETOED verdict first,
+    then levels with methods, reward-to-risk before and after costs, size and binding cap,
+    every check with its detail, cancellation, invalidation, filings and limitations.
+
+**Tests (executed 2026-10-18)**
+- Backend: 172 passed, 5 skipped (live) on **SQLite and PostgreSQL**. Trading tests cover:
+  - hand-computed unit economics (long and short);
+  - no board or WAIT means no plan;
+  - unconfigured settings veto, naming the missing limits;
+  - a fully configured plan is sized within every limit and approved;
+  - the gate recomputes and vetoes tampered plans (quantity 3x the risk budget, stop on the
+    wrong side, an outdated decision, a short on spot, an unmet min reward-to-risk);
+  - settings validation.
+- Frontend: 30 passed (gate verdict first, unsized plan, risk page saves only what the user
+  entered); `tsc` clean; build OK.
+
+**Live checks (2026-10-18, Foolad, real stored data)**
+- Real path: the latest board decision is WAIT, so there is no plan. The gate also reports
+  that every limit is unconfigured. Correct.
+- A *hypothetical* long, with illustrative settings that were **not saved**, built a sensible
+  plan:
+  - close 4540, ATR 123; stop 4294 (2 ATR: no support within 3 ATR); targets 4786 / 4909
+    (2/3 ATR: no resistance above);
+  - size 150,777 shares, bound by risk per trade (loss at stop 50.0M of 50M IRR).
+
+  The gate **vetoed** it for two real reasons:
+  - the last two sessions (Oct 13, 14) traded at a single price, i.e. limit-up queues
+    (confirmed in the stored bars);
+  - TSE round-trip costs of about 1.95% cut the 2-ATR target's reward-to-risk from 1.0 to
+    0.47 after costs.
+
+**Limitations**
+- TSETMC daily price-limit bands are not stored, so gaps through the stop can't be bounded.
+  Only single-price sessions are detected.
+- Exposure counts no open positions yet (paper positions arrive in M11).
+- Costs are venue presets (assumptions). There is no live order book, spread or funding feed.
+- Holding period is not estimated. There is no forward event calendar (earnings, macro,
+  unlocks).
+- Plans are built on daily bars only.
+
 ## Next step
 
-Milestone 10: trade planning and risk gate. Deterministic conditional trade plans (entry
-trigger/zone, stop, targets, reward-to-risk before/after costs, position size from configured
-risk limits, time exits), plus an independent risk engine that can veto any plan regardless of
-the board.
+Milestone 11: paper trading and monitoring. Open simulated positions from approved plans only;
+track fills (entry zone, stop, targets, time exits) on new bars, P&L net of costs, exposure fed
+back into the risk gate, alerts and workflow monitoring. No live order execution.

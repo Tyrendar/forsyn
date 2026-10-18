@@ -467,6 +467,57 @@ export interface BoardRun extends WorkflowRunOut {
               provider: string | null; model: string | null; created_at: string | null } | null;
 }
 
+export interface RiskSettings {
+  capital: Record<string, number>;
+  risk_per_trade_pct: number | null;
+  max_position_pct: number | null;
+  max_total_exposure_pct: number | null;
+  max_leverage: number | null;
+  min_reward_risk: number | null;
+  max_adv_pct: number | null;
+  allow_short: boolean;
+  entry_valid_bars: number | null;
+  max_holding_bars: number | null;
+}
+
+export interface PlanLevel { price: number; method: string }
+
+export interface TradePlanBody {
+  status: "plan" | "no_trade";
+  reason?: string;
+  board_decision: string | null;
+  decision_as_of: string | null;
+  direction?: "long" | "short";
+  setup?: string;
+  as_of?: string;
+  last_close?: number;
+  atr14?: number;
+  entry?: { reference: number; zone: [number, number]; method: string };
+  stop?: PlanLevel;
+  targets?: PlanLevel[];
+  economics?: { risk: number; reward: number; rr_before_costs: number | null; rr_after_costs: number | null;
+                round_trip_cost_pct: number; cost_note: string; loss_at_stop: number };
+  size?: { quantity: number; notional: number; currency: string; loss_at_stop: number;
+           loss_at_stop_pct_of_capital: number; leverage: number; binding_cap: string } | null;
+  exits?: { entry_valid_bars: number | null; max_holding_bars: number | null; holding_period: string;
+            cancel_if: string[]; invalidation: string[] };
+  events?: { date: string; title: string; url: string | null }[];
+  events_note?: string;
+  limitations?: string[];
+}
+
+export interface RiskCheck { check: string; passed: boolean; severity: "veto" | "warn"; detail: string }
+
+export interface TradePlanRow {
+  id: number;
+  status: "plan" | "no_trade";
+  direction: string | null;
+  approved: boolean;
+  plan: TradePlanBody;
+  risk: { approved: boolean; vetoes: number; checks: RiskCheck[]; evaluated_at: string };
+  created_at: string | null;
+}
+
 export class ApiError extends Error {
   constructor(
     public status: number,
@@ -495,9 +546,9 @@ async function request<T>(
   return res.json() as Promise<T>;
 }
 
-async function post<T>(path: string, body: unknown): Promise<T> {
+async function post<T>(path: string, body: unknown, method: "POST" | "PUT" = "POST"): Promise<T> {
   const res = await fetch(`/api${path}`, {
-    method: "POST",
+    method,
     headers: { Accept: "application/json", "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
@@ -578,6 +629,11 @@ export const api = {
     request<WorkflowRunOut>("POST", `/agent-runs/${analysisRunId}/board`, { force: force ? "true" : undefined }),
   boardFor: (analysisRunId: number) => get<BoardRun | null>(`/agent-runs/${analysisRunId}/board`),
   boardRun: (runId: number) => get<BoardRun>(`/board-runs/${runId}`),
+  riskSettings: () => get<{ settings: RiskSettings; required: string[] }>("/risk/settings"),
+  saveRiskSettings: (body: RiskSettings) =>
+    post<{ settings: RiskSettings; required: string[] }>("/risk/settings", body, "PUT"),
+  buildPlan: (id: number) => request<TradePlanRow>("POST", `/instruments/${id}/trade-plan`),
+  tradePlans: (id: number) => get<TradePlanRow[]>(`/instruments/${id}/trade-plans`, { limit: "1" }),
   checkCodal: () => request<VenueCheck>("POST", "/disclosures/check"),
   disclosures: (id: number) =>
     get<{ items: Disclosure[]; source: string; note: string }>(`/instruments/${id}/disclosures`),
