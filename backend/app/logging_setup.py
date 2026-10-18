@@ -12,8 +12,15 @@ _KV_SECRET = re.compile(
 )
 
 
+# Bearer tokens and common provider key formats appearing anywhere in a message.
+_BEARER = re.compile(r"(?i)\b(bearer\s+)[^\s\",]+")
+_KEYLIKE = re.compile(r"\b(sk-|gsk_|AIza|ghp_|github_pat_|xai-)[A-Za-z0-9_\-]{8,}")
+
+
 def redact(text: str) -> str:
     text = _URL_CREDS.sub(r"\1***\2", text)
+    text = _BEARER.sub(r"\1***", text)
+    text = _KEYLIKE.sub(r"\1***", text)
     return _KV_SECRET.sub(r"\1\2\3***", text)
 
 
@@ -22,6 +29,13 @@ class RedactingFilter(logging.Filter):
         record.msg = redact(record.getMessage())
         record.args = None
         return True
+
+
+class RedactingFormatter(logging.Formatter):
+    """Plain-text formatter that also redacts tracebacks."""
+
+    def format(self, record: logging.LogRecord) -> str:
+        return redact(super().format(record))
 
 
 class JsonFormatter(logging.Formatter):
@@ -40,7 +54,7 @@ class JsonFormatter(logging.Formatter):
 def configure_logging(level: str = "INFO", as_json: bool = True) -> None:
     handler = logging.StreamHandler()
     handler.addFilter(RedactingFilter())
-    plain = logging.Formatter("%(asctime)s %(levelname)s %(name)s %(message)s")
+    plain = RedactingFormatter("%(asctime)s %(levelname)s %(name)s %(message)s")
     handler.setFormatter(JsonFormatter() if as_json else plain)
     root = logging.getLogger()
     root.handlers[:] = [handler]

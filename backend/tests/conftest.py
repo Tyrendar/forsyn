@@ -67,7 +67,7 @@ def client(engine: Engine) -> Iterator[TestClient]:
 
     app.dependency_overrides[get_session] = _session
     app.router.lifespan_context = _no_lifespan  # never touch the real database from tests
-    with TestClient(app) as c:
+    with TestClient(app, base_url="http://localhost") as c:
         yield c
     app.dependency_overrides.clear()
 

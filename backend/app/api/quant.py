@@ -122,10 +122,13 @@ def _validate_params(strategy: str, params: dict) -> dict:
     if unknown:
         raise HTTPException(422, f"unknown parameter(s) for {strategy}: {sorted(unknown)}")
     for k, v in params.items():
-        if isinstance(defaults[k], int | float) and not (
-            isinstance(v, int | float) and 0 < v <= 1000
-        ):
-            raise HTTPException(422, f"{k} must be a number in (0, 1000]")
+        d = defaults[k]
+        if isinstance(d, int | float) and not isinstance(d, bool):
+            # Window lengths must be whole numbers; bool is an int subclass in Python.
+            kind = int if isinstance(d, int) else (int, float)
+            if isinstance(v, bool) or not isinstance(v, kind) or not 0 < v <= 1000:
+                what = "an integer" if isinstance(d, int) else "a number"
+                raise HTTPException(422, f"{k} must be {what} in (0, 1000]")
         if k == "mode" and v not in ("long_only", "long_short"):
             raise HTTPException(422, "mode must be long_only or long_short")
     p = {**defaults, **params}

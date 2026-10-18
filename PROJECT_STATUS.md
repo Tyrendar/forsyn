@@ -1,6 +1,6 @@
 # Project status
 
-_Last updated: 2026-10-18 · Current milestone: **11 — Paper trading and monitoring (complete, not yet committed)**_
+_Last updated: 2026-10-18 · Current milestone: **12 — Hardening (complete, not yet committed). All 12 milestones done.**_
 
 ## Confirmed requirements (from discovery, 2026-10-17)
 
@@ -29,7 +29,7 @@ _Last updated: 2026-10-18 · Current milestone: **11 — Paper trading and monit
 | 9 | Investment board | ✅ done |
 | 10 | Trade planning and risk gate | ✅ done |
 | 11 | Paper trading and monitoring | ✅ done |
-| 12 | Hardening | next |
+| 12 | Hardening | ✅ done |
 
 ## Milestone 1: Foundation
 
@@ -829,8 +829,99 @@ confirmation, real rate-limit headers, and Gemini's location restriction. Add `M
 - Exposure is tracked per currency; there is no FX conversion between currencies.
 - Alerts are in-app only (no email or push).
 
+## Milestone 12: Hardening
+
+**Security review.** An independent read-only review of the backend and frontend, plus my own
+checks. Nothing high-severity. Fixed:
+- **Medium: cross-site writes (CSRF).** CORS stops a page from *reading* responses but not
+  from *sending* a POST without a body, so any website could start AI runs (burning quota) or
+  close paper positions. New `app/security.py` middleware refuses unsafe methods when the
+  browser marks the request as coming from another site (`Origin` not a local host,
+  `Sec-Fetch-Site: cross-site`, or `Origin: null`). The UI (same origin via the Vite proxy) and
+  scripts without an Origin header are unaffected.
+- **Medium: DNS rebinding.** The API now answers only to local host names
+  (`FORSYN_ALLOWED_HOSTS`, default 127.0.0.1 / localhost / ::1).
+- **Low:**
+  - log redaction now also masks Bearer tokens and common key formats (`sk-`, `gsk_`, `AIza`,
+    `ghp_`, …), and plain-text tracebacks;
+  - Codal links are accepted only as https on codal.ir, in both the backend and the UI (no
+    `javascript:` or `data:` links);
+  - integer backtest windows reject floats and booleans with a 422 instead of a 500.
+- **Bug found while adding tests:** TGJU free-market USD/IRR counted as *shortable* (every FX
+  instrument did). Shorting now applies to Yahoo FX only; TGJU stays a non-tradable reference.
+
+Checked and fine:
+- **Secrets:** no keys in tracked files or git history (pattern scan); `.env` is git-ignored;
+  keys are never returned or logged; DB URL and proxies are `SecretStr`.
+- **Network exposure:** loopback binding for the API, UI and Postgres; CORS without
+  wildcards.
+- **Injection and code execution:** no raw SQL with formatting; no `eval`, `pickle` or
+  `shell=True`.
+- **Outbound HTTP:** every client has a timeout; TLS verification is never disabled.
+- **Input limits:** bounded query parameters and backfills.
+- **Model output:** never executed.
+- **Frontend:** no `innerHTML`.
+
+**Dependencies.** `pip-audit`: no known vulnerabilities. `npm audit`: 0 vulnerabilities
+(2026-10-18). `pytest-cov` and `pip-audit` were added to the dev extras.
+
+**Tests and coverage (executed 2026-10-18).**
+- Backend: 206 passed, 5 skipped (live) on **SQLite and PostgreSQL**; line coverage **93%** (up from 92%).
+- New tests:
+  - Host / Origin / Sec-Fetch-Site protection;
+  - redaction, including tracebacks;
+  - Codal link filtering;
+  - source error classification for TGJU and Codal (429, 4xx, 5xx, connection errors,
+    timeouts, non-JSON);
+  - TGJU parsing;
+  - cost and constraint presets for every venue kind;
+  - integer-parameter validation.
+- Remaining low-coverage areas: the API lifespan and monitor loop (verified live) and network
+  code paths of Yahoo, the registry and the LLM endpoints that need real services (covered by
+  opt-in live tests).
+- Frontend: 32 passed; `tsc` clean; build OK.
+
+**Performance** (real Postgres, Foolad with 4,244 daily bars; the instrument page's calls):
+technical analysis 0.43 s, quant statistics 0.30 s, multi-timeframe 0.23 s, bars 0.08–0.11 s,
+search 0.09 s, a full backtest with walk-forward 0.71 s, a trade plan with the gate 0.04 s. No
+optimisation was needed. The slow part is the free LLM providers (minutes per analysis), which
+run in background workflows.
+
+**Deployment and operations.**
+- `scripts/start.ps1`: starts Postgres, waits for health, migrates, and opens the API and UI on
+  loopback.
+- `scripts/backup.ps1`: `pg_dump` inside the container, gzip, `docker cp` out (works with
+  Windows PowerShell 5). A backup was **test-restored** into a scratch database: bars 66,269,
+  instruments 3,097 and report counts all identical.
+- `backups/` is git-ignored. README sections cover the security model, backups and the new
+  environment variable.
+
+**Licensing and source reliability.** `docs/DATA_SOURCES.md`:
+- per source: access method, terms status (Yahoo and TGJU unofficial; exchange, TSETMC and
+  Codal terms apply; personal research only, no redistribution), observed reachability and
+  quirks, and how each is labelled in the app;
+- the global data-integrity rules.
+
+**End-to-end review.** Every page loaded against the real database with no crashes or page
+errors (dashboard, instruments, Foolad's instrument page with analysts, board and trade plan,
+sources, AI providers, risk, paper, monitor, backtest). All API calls returned 200 except one
+health poll during a deliberate backend restart.
+
+**Known limitations carried forward** (details in each milestone above):
+- Free LLM providers are slow and rate-limited; with only Z.ai configured, the board's
+  "strong" tier uses the same model family.
+- No financial statements, news or macro feeds yet. No forward event calendar.
+- TSETMC price-limit bands are not stored.
+- Daily-bar simulation: intraday order is unknown, so the worse case is assumed.
+- No authentication: single user on loopback by design.
+- The GitHub remote is not configured: commits are local until a repository URL is provided.
+
 ## Next step
 
-Milestone 12: hardening. Security review (secrets, input validation, loopback binding),
-licensing and source-reliability notes, test-coverage gaps, performance, deployment and setup
-docs, and a final end-to-end review.
+All 12 milestones are complete. Possible follow-ups:
+- set the risk limits on the Risk page so plans can be approved;
+- add a second LLM provider key (e.g. Mistral) for model diversity on the board;
+- connect a fundamentals or news source;
+- configure a GitHub remote to push the history.
+
+Live order execution stays out of scope unless separately approved.

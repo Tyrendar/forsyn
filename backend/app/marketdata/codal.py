@@ -34,7 +34,15 @@ class DisclosureSpec:
 
 
 def _abs(url: str | None) -> str | None:
-    return urllib.parse.urljoin(SITE + "/", url) if url else None
+    """Absolute https URL on codal.ir, or None (never javascript:/data:/foreign hosts)."""
+    if not url:
+        return None
+    full = urllib.parse.urljoin(SITE + "/", url)
+    parts = urllib.parse.urlsplit(full)
+    host = (parts.hostname or "").lower()
+    if parts.scheme != "https" or not (host == "codal.ir" or host.endswith(".codal.ir")):
+        return None
+    return full
 
 
 class CodalClient:
@@ -86,7 +94,7 @@ class CodalClient:
                     published_at=parse_jalali_datetime(x["PublishDateTime"]),
                     published_at_jalali=normalize_fa(x["PublishDateTime"]),
                     url=_abs(x.get("Url")),
-                    excel_url=(x.get("ExcelUrl") or None) if x.get("HasExcel") else None,
+                    excel_url=_abs(x.get("ExcelUrl")) if x.get("HasExcel") else None,
                 )
             )
         return out, int(data.get("Total") or 0)

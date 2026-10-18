@@ -22,6 +22,7 @@ from app.api import (
 )
 from app.config import get_settings
 from app.logging_setup import configure_logging
+from app.security import LocalOnlyMiddleware
 
 log = logging.getLogger(__name__)
 
@@ -83,6 +84,7 @@ def create_app() -> FastAPI:
         allow_headers=["*"],
     )
     app.add_exception_handler(OperationalError, database_unavailable)
+    app.add_middleware(LocalOnlyMiddleware, allowed_hosts=settings.allowed_hosts)
     app.include_router(health.router, prefix="/api")
     app.include_router(instruments.router, prefix="/api")
     app.include_router(marketdata.router, prefix="/api")

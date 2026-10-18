@@ -25,6 +25,11 @@ class Settings(BaseSettings):
     api_host: str = Field("127.0.0.1", alias="FORSYN_API_HOST")
     api_port: int = Field(8000, alias="FORSYN_API_PORT")
     cors_origins: list[str] = Field(["http://localhost:5173"], alias="FORSYN_CORS_ORIGINS")
+    # Host names the API answers to (DNS-rebinding protection); unsafe methods from a browser
+    # are accepted only from origins on these hosts.
+    allowed_hosts: list[str] = Field(
+        ["127.0.0.1", "localhost", "::1"], alias="FORSYN_ALLOWED_HOSTS"
+    )
 
     # Market data. Enabled crypto venues (codes from app.marketdata.registry.VENUES).
     crypto_venues: list[str] = Field(["kucoin", "kucoin-futures"], alias="FORSYN_CRYPTO_VENUES")

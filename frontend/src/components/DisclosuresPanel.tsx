@@ -3,6 +3,18 @@ import { Button } from "@/components/ui/button";
 import { Card, CardTitle } from "@/components/ui/card";
 import { api, fmtUtc } from "@/lib/api";
 
+/** Only https links on codal.ir are rendered as links (defence in depth; the API filters too). */
+export function safeCodalUrl(url: string | null): string | null {
+  if (!url) return null;
+  try {
+    const u = new URL(url);
+    const ok = u.protocol === "https:" && (u.hostname === "codal.ir" || u.hostname.endsWith(".codal.ir"));
+    return ok ? u.href : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Official Codal filings for an Iranian instrument, newest first. */
 export function DisclosuresPanel({ id }: { id: number }) {
   const qc = useQueryClient();
@@ -39,16 +51,16 @@ export function DisclosuresPanel({ id }: { id: number }) {
           {items.map((d) => (
             <li key={d.tracing_no} className="flex flex-wrap items-baseline gap-x-3 py-2">
               <span className="num text-xs text-muted-foreground">{d.published_at_jalali}</span>
-              {d.url ? (
-                <a href={d.url} target="_blank" rel="noreferrer noopener" className="hover:underline">
+              {safeCodalUrl(d.url) ? (
+                <a href={safeCodalUrl(d.url) ?? undefined} target="_blank" rel="noreferrer noopener" className="hover:underline">
                   {d.title}
                 </a>
               ) : (
                 <span>{d.title}</span>
               )}
-              {d.excel_url && (
+              {safeCodalUrl(d.excel_url) && (
                 <a
-                  href={d.excel_url}
+                  href={safeCodalUrl(d.excel_url) ?? undefined}
                   target="_blank"
                   rel="noreferrer noopener"
                   className="text-xs text-muted-foreground hover:underline"

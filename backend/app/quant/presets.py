@@ -43,7 +43,7 @@ def constraints_for(inst: Instrument) -> tuple[Constraints, list[str]]:
     kind = registry.VENUES[inst.venue.code].kind if inst.venue.code in registry.VENUES else ""
     shortable = (
         inst.instrument_type == InstrumentType.PERPETUAL
-        or inst.asset_class in (AssetClass.FOREX,)
+        or (kind == "yahoo" and inst.asset_class == AssetClass.FOREX)
         or (kind == "yahoo" and inst.instrument_type == InstrumentType.FUTURE)
     )
     locked = kind in ("tsetmc", "tgju")

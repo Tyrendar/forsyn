@@ -32,6 +32,30 @@ npm run dev                        # http://localhost:5173 (proxies /api to :800
 
 API docs: http://127.0.0.1:8000/docs
 
+After the first setup, `powershell -ExecutionPolicy Bypass -File scripts\start.ps1` starts the
+database, applies migrations and opens the API and UI in their own windows.
+
+**Backups:** `scripts\backup.ps1` writes `backups\forsyn-<timestamp>.sql.gz` (git-ignored). The
+restore steps are in the script header. A backup was test-restored with identical row counts.
+
+## Security model
+
+Forsyn is built for one user on one machine:
+- The API, UI and database bind to `127.0.0.1` only. Keys stay in the backend `.env`, are never
+  sent to the browser, and are masked in logs (URL credentials, `key=value`, Bearer tokens,
+  common key formats, tracebacks).
+- **DNS rebinding:** the API answers only to local host names (`FORSYN_ALLOWED_HOSTS`).
+- **Cross-site requests:** a web page from another site cannot trigger writes such as starting
+  AI runs or closing paper positions. Browser requests that change state are refused unless
+  they come from a local origin. Scripts without an `Origin` header (curl) still work.
+- Model output is only ever stored as validated reports. Plans are computed deterministically
+  and gated, and trading is simulated.
+- Dependencies are audited with `pip-audit` and `npm audit` (0 known vulnerabilities on
+  2026-10-18).
+
+There is no login, so don't expose the ports to a network. Data-source terms and reliability are
+in [docs/DATA_SOURCES.md](docs/DATA_SOURCES.md).
+
 ## Tests
 
 ```powershell
@@ -50,6 +74,7 @@ Secrets stay in the backend: the browser talks only to the backend through the `
 | `DATABASE_URL` | SQLAlchemy URL used by the API and Alembic |
 | `FORSYN_ENV`, `FORSYN_LOG_LEVEL`, `FORSYN_LOG_JSON` | runtime mode and logging |
 | `FORSYN_API_HOST`, `FORSYN_API_PORT`, `FORSYN_CORS_ORIGINS` | API binding (keep loopback) |
+| `FORSYN_ALLOWED_HOSTS` | host names the API answers to (default `127.0.0.1`, `localhost`, `::1`) |
 | `FORSYN_CRYPTO_VENUES` | enabled crypto venues (JSON list) |
 | `FORSYN_MARKETDATA_PROXY` | optional http/socks5 proxy for exchange requests |
 | `FORSYN_IRAN_MARKETS` | enable TSE/IFB (TSETMC) and Codal (default `true`) |

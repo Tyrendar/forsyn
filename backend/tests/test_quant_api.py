@@ -70,7 +70,9 @@ def test_backtest_round_trip_and_policy(client: TestClient, ids) -> None:
         ({"strategy": "magic"}, "unknown strategy"),
         ({"params": {"fast": 50, "slow": 20}}, "fast must be smaller"),
         ({"params": {"bogus": 1}}, "unknown parameter"),
-        ({"params": {"fast": -5}}, "must be a number"),
+        ({"params": {"fast": -5}}, "must be an integer"),
+        ({"params": {"fast": 2.5}}, "must be an integer"),
+        ({"params": {"fast": True}}, "must be an integer"),
         ({"timeframe": "1d"}, "need at least 100"),
     ],
 )
