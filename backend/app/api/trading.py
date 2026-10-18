@@ -7,6 +7,7 @@ from sqlalchemy.orm import joinedload
 from app.api.marketdata import _instrument
 from app.db import SessionDep
 from app.models import BoardReview, Instrument, TradePlan
+from app.paper import service as paper
 from app.trading import risk, settings
 from app.trading.planner import build_plan
 from app.trading.settings import RiskSettings
@@ -57,7 +58,9 @@ def create_plan(instrument_id: int, session: SessionDep) -> dict:
     )
     s = settings.load(session)
     plan = build_plan(session, inst, review, s)
-    verdict = risk.evaluate(session, inst, plan, s)
+    verdict = risk.evaluate(
+        session, inst, plan, s, open_exposure=paper.exposure(session, inst.quote_currency)
+    )
     row = TradePlan(
         instrument_id=inst.id,
         board_review_id=review.id if review else None,

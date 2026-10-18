@@ -1,6 +1,6 @@
 # Project status
 
-_Last updated: 2026-10-18 · Current milestone: **10 — Trade planning and risk gate (complete, not yet committed)**_
+_Last updated: 2026-10-18 · Current milestone: **11 — Paper trading and monitoring (complete, not yet committed)**_
 
 ## Confirmed requirements (from discovery, 2026-10-17)
 
@@ -28,8 +28,8 @@ _Last updated: 2026-10-18 · Current milestone: **10 — Trade planning and risk
 | 8 | Specialist agents | ✅ done |
 | 9 | Investment board | ✅ done |
 | 10 | Trade planning and risk gate | ✅ done |
-| 11 | Paper trading and monitoring | next |
-| 12 | Hardening | — |
+| 11 | Paper trading and monitoring | ✅ done |
+| 12 | Hardening | next |
 
 ## Milestone 1: Foundation
 
@@ -759,8 +759,78 @@ confirmation, real rate-limit headers, and Gemini's location restriction. Add `M
   unlocks).
 - Plans are built on daily bars only.
 
+## Milestone 11: Paper trading and monitoring
+
+**Built** (no broker connection and no live orders; everything is simulated)
+- `app/paper/simulator.py`: a pure, deterministic daily-bar simulator.
+  - Pending limit orders fill in the entry zone, at the zone edge, or at the open on a gap.
+  - No fill and no exit on single-price sessions (TSE limit queues / single quotes).
+  - The stop is checked before the target in the same bar (the worse case). Gaps through the
+    stop exit at the open. On the fill bar only the stop is checked.
+  - Cancelled if a close lands beyond the stop before entry; expires after `entry_valid_bars`;
+    time exit at the close after `max_holding_bars`.
+  - The full position exits at the first target.
+  - Net P&L: fees, spread and slippage on both sides, TSE sales tax on sells, perpetual
+    funding for longs per day held.
+- `app/paper/service.py`:
+  - **Opening**: only from a gate-approved plan, once per plan. The risk gate is re-run at
+    open time with the current paper exposure and the latest data.
+  - **Exposure**: open and pending notional, fed back into the gate for every new plan.
+  - **Simulation**: idempotent; it processes stored bars after `last_bar_ts` only, so there is
+    no look-ahead.
+  - **Manual actions**: cancel a pending order, or close an open position at the last close.
+  - **Performance** per currency: realized net, win rate, average R, unrealized net, exposure.
+  - **Monitor**: refreshes daily bars for instruments with active positions, simulates, and
+    raises de-duplicated alerts (fills, stops, targets, expiries, locked sessions, stale data,
+    failed refreshes, incomplete workflow runs). Status endpoint: workflow runs over 7 days,
+    LLM ok/error per provider over 24 h, last monitor pass, unacknowledged alerts.
+- A background monitor loop in the API (`FORSYN_PAPER_MONITOR_MINUTES`, default 60; 0 = manual
+  only). Failures are logged and retried on the next tick.
+- Migration `0010`: `paper_positions` and `alerts`.
+- API: `POST /api/trade-plans/{id}/paper`, `GET /api/paper/positions`,
+  `POST /api/paper/positions/{id}/close`, `GET /api/paper/performance`, `POST /api/monitor/run`,
+  `GET /api/monitor/status`, `GET /api/alerts`, `POST /api/alerts/acknowledge`.
+- UI:
+  - an **Open paper position** button on approved plans;
+  - a **Paper** page (performance per currency; a positions table with plan levels, fill,
+    exit or mark, net P&L, R and an event log; cancel/close; Update now);
+  - a **Monitor** page (alerts with acknowledge; workflow and AI-provider health).
+
+**Tests (executed 2026-10-18)**
+- Backend: 180 passed, 5 skipped (live) on **SQLite and PostgreSQL**. Paper tests cover:
+  - the simulator rules, with hand-computed fills and P&L: limit fill then target; gap fills;
+    stop before target in one bar; gap through stop; locked sessions; expiry;
+    cancel-beyond-stop; time exit; short mirror;
+  - the full flow (approved plan, paper order, exposure visible to the gate, synthetic bars,
+    monitor fill and target, net P&L with costs, performance, idempotent re-run);
+  - vetoed plans refused; re-check at open; cancel and double-close;
+  - incomplete-workflow alerts de-duplicated, LLM health, acknowledge.
+- Frontend: 32 passed; `tsc` clean; build OK.
+
+**Live checks (2026-10-18)**
+- A monitor pass on the real database raised one alert per real incomplete workflow run (the
+  analysis runs #4/#5 from the M8 tuning and the first self-test). Status: 7 completed /
+  3 incomplete runs in 7 days; Z.ai calls in the last 24 h: 92 ok / 63 errors (mostly 429
+  overloads and the early timeouts).
+- No real paper position was opened: the latest board decision is WAIT and no risk limits
+  are configured (none are assumed).
+- A *hypothetical* replay of the simulator on a year of **real Foolad bars** used every day as
+  a start, a long entry, and 2-ATR stop/target (nothing stored):
+  - 239 starts: 94 reached the target, 95 hit the stop, 46 expired/cancelled, 4 still active;
+    no errors;
+  - single-price sessions blocked fills 17 times and **exits 122 times**. TSE limit queues are
+    a real exit risk the simulation now respects.
+
+**Limitations**
+- Daily bars only: intraday order (stop vs target) is unknown, so the worse case is assumed.
+  Fills ignore queue position and partial fills.
+- No scaling out (full exit at the first target), no trailing stops.
+- Corporate actions during an open position are not applied to its levels.
+- Exposure is tracked per currency; there is no FX conversion between currencies.
+- Alerts are in-app only (no email or push).
+
 ## Next step
 
-Milestone 11: paper trading and monitoring. Open simulated positions from approved plans only;
-track fills (entry zone, stop, targets, time exits) on new bars, P&L net of costs, exposure fed
-back into the risk gate, alerts and workflow monitoring. No live order execution.
+Milestone 12: hardening. Security review (secrets, input validation, loopback binding),
+licensing and source-reliability notes, test-coverage gaps, performance, deployment and setup
+docs, and a final end-to-end review.

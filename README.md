@@ -55,6 +55,7 @@ Secrets stay in the backend: the browser talks only to the backend through the `
 | `FORSYN_IRAN_MARKETS` | enable TSE/IFB (TSETMC) and Codal (default `true`) |
 | `FORSYN_IRAN_PROXY` | optional proxy for TSETMC/Codal/TGJU only |
 | `FORSYN_YAHOO`, `FORSYN_YAHOO_SYMBOLS` | enable Yahoo; override its default symbol list |
+| `FORSYN_PAPER_MONITOR_MINUTES` | paper-trading monitor interval (default 60; `0` = manual only) |
 | `TEST_DATABASE_URL` | optional Postgres for tests |
 | `FORSYN_LIVE_TESTS` | `1` runs tests that hit real exchange APIs |
 
@@ -212,6 +213,24 @@ recomputes risk and reward-to-risk itself, and can veto any plan. It checks:
 - risk per trade, position size, leverage, exposure and liquidity.
 
 Nothing is executed. Paper trading comes next, and live trading is not implemented.
+
+## Paper trading and monitoring
+
+An approved plan can be opened as a **paper position** (simulated; nothing is sent to a broker).
+The risk gate re-checks it at that moment, including the exposure of existing paper positions.
+Positions are simulated on new daily bars, conservatively:
+- limit fills in the entry zone, or at the open when a bar gaps through it;
+- no fills or exits on sessions locked at one price (TSE limit queues);
+- the stop is assumed to hit before the target within the same bar;
+- the whole position exits at the first target;
+- entry expiry, cancel-if-closed-beyond-stop and time exits from your settings;
+- P&L net of the venue cost assumptions, with R-multiples against the planned risk.
+
+The **Paper** page shows positions and per-currency performance. The **Monitor** page shows
+alerts (fills, stops, targets, expiries, stale data, failed refreshes, incomplete workflow
+runs), workflow status and AI-provider error rates. A background monitor refreshes daily bars
+for active positions every `FORSYN_PAPER_MONITOR_MINUTES` (default 60), and **Update now**
+runs it on demand.
 
 ## Data integrity rules
 

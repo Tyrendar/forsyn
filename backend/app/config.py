@@ -48,6 +48,9 @@ class Settings(BaseSettings):
     ollama_enabled: bool = Field(False, alias="OLLAMA_ENABLED")
     # How long a reachability probe result is trusted (re-check after toggling a VPN).
     llm_probe_ttl_s: int = Field(300, alias="FORSYN_LLM_PROBE_TTL_S")
+    # Paper-trading monitor: refresh daily bars for active paper positions, simulate them and
+    # raise alerts every N minutes (0 = only when triggered from the UI/API).
+    paper_monitor_minutes: int = Field(60, ge=0, alias="FORSYN_PAPER_MONITOR_MINUTES")
 
 
 @lru_cache

@@ -16,6 +16,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     event,
+    false,
     func,
     true,
 )
@@ -393,3 +394,63 @@ class TradePlan(Base):
     risk: Mapped[dict] = mapped_column(JSON)
     settings: Mapped[dict] = mapped_column(JSON)  # snapshot used for sizing and the gate
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class PaperPosition(Base):
+    """A simulated position opened from an approved trade plan. Never sent to any broker."""
+
+    __tablename__ = "paper_positions"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    plan_id: Mapped[int] = mapped_column(
+        ForeignKey("trade_plans.id", ondelete="CASCADE"), unique=True
+    )
+    instrument_id: Mapped[int] = mapped_column(
+        ForeignKey("instruments.id", ondelete="CASCADE"), index=True
+    )
+    direction: Mapped[str] = mapped_column(String(8))
+    currency: Mapped[str] = mapped_column(String(16))
+    status: Mapped[str] = mapped_column(String(16), index=True)  # pending/open/closed/cancelled
+    quantity: Mapped[float] = mapped_column(Double)
+    entry_low: Mapped[float] = mapped_column(Double)
+    entry_high: Mapped[float] = mapped_column(Double)
+    stop: Mapped[float] = mapped_column(Double)
+    target: Mapped[float] = mapped_column(Double)
+    risk_amount: Mapped[float] = mapped_column(Double)  # planned loss at stop incl. costs
+    entry_valid_bars: Mapped[int | None] = mapped_column(Integer)
+    max_holding_bars: Mapped[int | None] = mapped_column(Integer)
+    fill_price: Mapped[float | None] = mapped_column(Double)
+    fill_ts: Mapped[str | None] = mapped_column(String(40))
+    exit_price: Mapped[float | None] = mapped_column(Double)
+    exit_ts: Mapped[str | None] = mapped_column(String(40))
+    exit_reason: Mapped[str | None] = mapped_column(String(16))
+    bars_waiting: Mapped[int] = mapped_column(Integer, default=0)
+    bars_held: Mapped[int] = mapped_column(Integer, default=0)
+    net_pnl: Mapped[float | None] = mapped_column(Double)
+    costs: Mapped[float | None] = mapped_column(Double)
+    last_bar_ts: Mapped[str] = mapped_column(String(40))  # later bars are not yet simulated
+    events: Mapped[list] = mapped_column(JSON)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class Alert(Base):
+    """Monitoring alert. `key` de-duplicates a repeated condition (one alert per condition)."""
+
+    __tablename__ = "alerts"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    key: Mapped[str] = mapped_column(String(200), unique=True)
+    level: Mapped[str] = mapped_column(String(8))  # info | warn | error
+    kind: Mapped[str] = mapped_column(String(32))
+    message: Mapped[str] = mapped_column(Text)
+    instrument_id: Mapped[int | None] = mapped_column(
+        ForeignKey("instruments.id", ondelete="CASCADE")
+    )
+    position_id: Mapped[int | None] = mapped_column(
+        ForeignKey("paper_positions.id", ondelete="CASCADE")
+    )
+    acknowledged: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), index=True
+    )

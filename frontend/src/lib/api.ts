@@ -518,6 +518,80 @@ export interface TradePlanRow {
   created_at: string | null;
 }
 
+export interface PaperEvent { ts: string; kind: string; message: string; price: number | null }
+
+export interface PaperPosition {
+  id: number;
+  plan_id: number;
+  instrument_id: number;
+  symbol: string;
+  name: string;
+  name_fa: string | null;
+  direction: "long" | "short";
+  currency: string;
+  status: "pending" | "open" | "closed" | "cancelled";
+  quantity: number;
+  entry_zone: [number, number];
+  stop: number;
+  target: number;
+  fill_price: number | null;
+  fill_ts: string | null;
+  exit_price: number | null;
+  exit_ts: string | null;
+  exit_reason: string | null;
+  bars_held: number;
+  bars_waiting: number;
+  last_close: number | null;
+  net_pnl: number | null;
+  costs: number | null;
+  unrealized: boolean;
+  r_multiple: number | null;
+  risk_amount: number;
+  notional: number;
+  events: PaperEvent[];
+  last_bar_ts: string;
+}
+
+export interface PaperPerformance {
+  currency: string;
+  closed_trades: number;
+  wins: number;
+  win_rate: number | null;
+  realized_net: number;
+  avg_r: number | null;
+  open_positions: number;
+  unrealized_net: number;
+  exposure: number;
+  note: string;
+}
+
+export interface MonitorSummary {
+  positions: number;
+  events: number;
+  refreshed: string[];
+  refresh_errors: string[];
+}
+
+export interface MonitorStatus {
+  workflow_runs_7d: Record<string, number>;
+  recent_runs: { id: number; kind: string; subject: string | null; status: string; error: string | null;
+                 created_at: string | null }[];
+  llm_calls_24h: Record<string, { ok: number; error: number }>;
+  last_monitor: (MonitorSummary & { at: string }) | null;
+  unacknowledged_alerts: number;
+}
+
+export interface AlertRow {
+  id: number;
+  level: "info" | "warn" | "error";
+  kind: string;
+  message: string;
+  instrument_id: number | null;
+  position_id: number | null;
+  acknowledged: boolean;
+  created_at: string | null;
+}
+
 export class ApiError extends Error {
   constructor(
     public status: number,
@@ -625,6 +699,19 @@ export const api = {
     request<WorkflowRunOut>("POST", `/instruments/${id}/agents/run`, { force: force ? "true" : undefined }),
   agentRun: (runId: number) => get<AgentRun>(`/agent-runs/${runId}`),
   agentRuns: (id: number) => get<WorkflowRunOut[]>(`/instruments/${id}/agent-runs`, { limit: "1" }),
+  openPaper: (planId: number) => request<PaperPosition>("POST", `/trade-plans/${planId}/paper`),
+  paperPositions: (status?: string) => get<PaperPosition[]>("/paper/positions", { status }),
+  closePaper: (id: number) => request<PaperPosition>("POST", `/paper/positions/${id}/close`),
+  paperPerformance: () => get<PaperPerformance[]>("/paper/performance"),
+  runMonitor: (refresh = true) =>
+    request<MonitorSummary>("POST", "/monitor/run", { refresh: refresh ? "true" : "false" }),
+  monitorStatus: () => get<MonitorStatus>("/monitor/status"),
+  alerts: (unacknowledged = false) =>
+    get<AlertRow[]>("/alerts", { unacknowledged: unacknowledged ? "true" : undefined }),
+  ackAlerts: (alertId?: number) =>
+    request<{ acknowledged: number }>("POST", "/alerts/acknowledge", {
+      alert_id: alertId == null ? undefined : String(alertId),
+    }),
   startBoard: (analysisRunId: number, force = false) =>
     request<WorkflowRunOut>("POST", `/agent-runs/${analysisRunId}/board`, { force: force ? "true" : undefined }),
   boardFor: (analysisRunId: number) => get<BoardRun | null>(`/agent-runs/${analysisRunId}/board`),

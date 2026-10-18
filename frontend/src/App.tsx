@@ -4,6 +4,8 @@ import { HealthIndicator } from "@/components/HealthIndicator";
 import { cn } from "@/lib/utils";
 import { DashboardPage } from "@/pages/DashboardPage";
 import { InstrumentsPage } from "@/pages/InstrumentsPage";
+import { MonitorPage } from "@/pages/MonitorPage";
+import { PaperPage } from "@/pages/PaperPage";
 import { ProvidersPage } from "@/pages/ProvidersPage";
 import { RiskPage } from "@/pages/RiskPage";
 import { SourcesPage } from "@/pages/SourcesPage";
@@ -22,6 +24,8 @@ const NAV = [
   { to: "/sources", label: "Data sources" },
   { to: "/ai", label: "AI providers" },
   { to: "/risk", label: "Risk" },
+  { to: "/paper", label: "Paper" },
+  { to: "/monitor", label: "Monitor" },
 ];
 
 function Layout() {
@@ -70,6 +74,8 @@ export function App() {
         <Route path="sources" element={<SourcesPage />} />
         <Route path="ai" element={<ProvidersPage />} />
         <Route path="risk" element={<RiskPage />} />
+        <Route path="paper" element={<PaperPage />} />
+        <Route path="monitor" element={<MonitorPage />} />
         <Route path="*" element={<p className="text-sm">Page not found.</p>} />
       </Route>
     </Routes>

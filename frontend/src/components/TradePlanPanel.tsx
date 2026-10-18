@@ -18,6 +18,10 @@ export function TradePlanPanel({ instrumentId }: { instrumentId: number }) {
     mutationFn: () => api.buildPlan(instrumentId),
     onSuccess: () => qc.invalidateQueries({ queryKey: key }),
   });
+  const paper = useMutation({
+    mutationFn: (planId: number) => api.openPaper(planId),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["paperPositions"] }),
+  });
   const row = latest.data?.[0];
   const p = row?.plan;
 
@@ -49,7 +53,19 @@ export function TradePlanPanel({ instrumentId }: { instrumentId: number }) {
             <span className="text-sm text-muted-foreground">
               {p.status === "plan" ? p.setup : p.reason}
             </span>
+            {row.approved && p.status === "plan" && !paper.isSuccess && (
+              <Button variant="outline" onClick={() => paper.mutate(row.id)} disabled={paper.isPending}>
+                Open paper position
+              </Button>
+            )}
           </div>
+          {paper.isSuccess && (
+            <p className="text-sm text-ok">
+              Paper order placed (simulated, nothing sent to a broker). Track it on the{" "}
+              <Link to="/paper" className="underline">Paper</Link> page.
+            </p>
+          )}
+          {paper.error && <p className="text-sm text-bad">{paper.error.message}</p>}
           {p.status === "plan" && p.entry && p.stop && p.economics && (
             <div className="grid gap-3 text-sm md:grid-cols-2">
               <div className="num space-y-1">
