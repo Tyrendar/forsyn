@@ -2,7 +2,9 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Card, CardTitle } from "@/components/ui/card";
-import { type AgentReportRow, type CitedOut, type LevelOut, api } from "@/lib/api";
+import { BoardPanel } from "@/components/BoardPanel";
+import { Chips, CitedList, Plain } from "@/components/Evidence";
+import { type AgentReportRow, type LevelOut, api } from "@/lib/api";
 import { cn } from "@/lib/utils";
 
 const TITLES = { technical: "Technical analyst", quantitative: "Quantitative analyst", fundamental: "Fundamental analyst" };
@@ -12,39 +14,6 @@ const BIAS_TONE: Record<string, string> = {
   neutral: "text-muted-foreground",
   insufficient_evidence: "text-warn",
 };
-
-function Chips({ ids, lookup }: { ids: string[]; lookup: Map<string, string> }) {
-  return (
-    <>
-      {ids.map((id) => (
-        <span
-          key={id}
-          title={lookup.get(id) ?? "unknown evidence"}
-          className="ms-1 cursor-help rounded border px-1 font-mono text-[10px] text-muted-foreground"
-        >
-          {id}
-        </span>
-      ))}
-    </>
-  );
-}
-
-function CitedList({ title, items, lookup }: { title: string; items?: CitedOut[]; lookup: Map<string, string> }) {
-  if (!items?.length) return null;
-  return (
-    <div>
-      <div className="text-xs font-medium text-muted-foreground">{title}</div>
-      <ul className="list-disc ps-4 text-sm">
-        {items.map((c) => (
-          <li key={c.text}>
-            {c.text}
-            <Chips ids={c.evidence} lookup={lookup} />
-          </li>
-        ))}
-      </ul>
-    </div>
-  );
-}
 
 function Levels({ title, items, lookup }: { title: string; items?: LevelOut[]; lookup: Map<string, string> }) {
   if (!items?.length) return null;
@@ -58,20 +27,6 @@ function Levels({ title, items, lookup }: { title: string; items?: LevelOut[]; l
             {l.description}
             <Chips ids={l.evidence} lookup={lookup} />
           </li>
-        ))}
-      </ul>
-    </div>
-  );
-}
-
-function Plain({ title, items }: { title: string; items?: string[] }) {
-  if (!items?.length) return null;
-  return (
-    <div>
-      <div className="text-xs font-medium text-muted-foreground">{title}</div>
-      <ul className="list-disc ps-4 text-sm">
-        {items.map((x) => (
-          <li key={x}>{x}</li>
         ))}
       </ul>
     </div>
@@ -208,6 +163,7 @@ export function AnalystsPanel({ id }: { id: number }) {
           ) : null;
         })}
       </div>
+      {r?.status === "completed" && <BoardPanel analysis={r} />}
     </Card>
   );
 }

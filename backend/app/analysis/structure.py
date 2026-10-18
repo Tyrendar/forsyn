@@ -111,13 +111,13 @@ def trend_state(df: pd.DataFrame) -> State:
     last, m50 = float(c.iloc[-1]), float(s50.iloc[-1])
     slope = float(s50.iloc[-1] / s50.iloc[-11] - 1) * 100 if len(c) >= 61 else float("nan")
     adx_v, pdi, mdi = (float(a[k].iloc[-1]) for k in ("adx", "plus_di", "minus_di"))
-    ev = [f"close {'above' if last > m50 else 'below'} SMA50 ({last:.6g} vs {m50:.6g})",
+    ev = [f"close {last:.6g} is {'above' if last > m50 else 'below'} SMA50 {m50:.6g}",
           f"SMA50 10-bar slope {slope:+.2f}%",
           f"ADX {adx_v:.1f}, +DI {pdi:.1f} / -DI {mdi:.1f}"]  # fmt: skip
     score = (last > m50) + (slope > 0) + (pdi > mdi) - (last < m50) - (slope < 0) - (pdi < mdi)
     if np.isfinite(s200.iloc[-1]):
         m200 = float(s200.iloc[-1])
-        ev.append(f"SMA50 {'above' if m50 > m200 else 'below'} SMA200 ({m50:.6g} vs {m200:.6g})")
+        ev.append(f"SMA50 {m50:.6g} is {'above' if m50 > m200 else 'below'} SMA200 {m200:.6g}")
         score += 1 if m50 > m200 else -1
     else:
         ev.append("SMA200 unavailable (fewer than 200 bars)")

@@ -345,3 +345,22 @@ def test_trend_map_limited_to_timeframes_in_evidence() -> None:
     )
     with pytest.raises(ValueError, match=r"no evidence: \['1w'\]"):
         check_report(invented, {"T1"}, EV, 100)
+
+
+def test_evidence_wording_is_unambiguous(client, setup) -> None:
+    """Seen live: 'close above SMA50 (4540 vs 3068)' was read as SMA50 = 4540, and historical
+    regime averages were read as the current regime."""
+    from sqlalchemy.orm import joinedload
+
+    from app.agents.evidence import quant_pack, technical_pack
+    from app.models import Instrument
+
+    with setup["sf"]() as db:
+        inst = db.get(Instrument, setup["iid"], options=[joinedload(Instrument.venue)])
+        tech, quant = technical_pack(db, inst), quant_pack(db, inst)
+    trend = next(e.statement for e in tech.items if "trend:" in e.statement)
+    assert re.search(r"close [\d.]+ is (above|below) SMA50 [\d.]+", trend)
+    q = [e.statement for e in quant.items]
+    assert any(t.startswith("CURRENT regime: bull") for t in q)  # synthetic series only rises
+    assert all("HISTORICAL" in t or not t.startswith("Buy-and-hold in regime") for t in q)
+    assert any(t.startswith("Historical buy-and-hold in regime") for t in q)

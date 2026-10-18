@@ -5,11 +5,12 @@ from fastapi import APIRouter, HTTPException, Query
 from sqlalchemy import func, select
 from sqlalchemy.orm import selectinload
 
+from app.agents import board
 from app.agents.runner import PROMPT_VERSION, reports_for_run
 from app.api.llm import EngineDep, _run_out
 from app.api.marketdata import _instrument
 from app.db import SessionDep
-from app.models import AnalystReport, Bar, WorkflowRun
+from app.models import AnalystReport, Bar, BoardReview, WorkflowRun
 from app.workflow.engine import create_run
 
 router = APIRouter(tags=["agents"])
@@ -94,4 +95,127 @@ def list_runs(
             ],
         }
         for r in runs
+    ]
+
+
+# ---------- investment board ----------
+
+
+@router.post("/agent-runs/{run_id}/board", response_model=dict[str, Any])
+def start_board(
+    run_id: int,
+    session: SessionDep,
+    engine: EngineDep,
+    force: bool = Query(False, description="Convene again even if these reports were reviewed"),
+) -> dict:
+    """Convene the board on a completed analysis. Identical analyst reports reuse the existing
+    board run: the board re-runs only when material information changed (or with force)."""
+    run = session.get(WorkflowRun, run_id)
+    if run is None or run.kind != "analysis":
+        raise HTTPException(404, "Analysis run not found")
+    latest = {r.agent: r for r in reports_for_run(session, run)}
+    if (
+        run.status != "completed"
+        or len(latest) < 3
+        or any(r.status != "ok" for r in latest.values())
+    ):
+        raise HTTPException(
+            409, "The board needs all three analyst reports; resume the analysis first."
+        )
+    h = board.reports_hash(latest)
+    inst_id = run.input["instrument_id"]
+    key = f"board:{inst_id}:{h}"
+    if force:
+        key += f":{uuid.uuid4()}"
+    brun, created = create_run(
+        session,
+        "board",
+        key,
+        run.subject,
+        {"instrument_id": inst_id, "analysis_run_id": run.id, "input_hash": h},
+    )
+    if created or brun.status in ("incomplete", "pending"):
+        engine.submit(brun.id)
+        session.refresh(brun)
+    return _run_out(brun)
+
+
+@router.get("/agent-runs/{run_id}/board", response_model=dict[str, Any] | None)
+def board_for_analysis(run_id: int, session: SessionDep) -> dict | None:
+    """The latest board run that reviewed exactly these analyst reports, or null."""
+    run = session.get(WorkflowRun, run_id)
+    if run is None or run.kind != "analysis":
+        raise HTTPException(404, "Analysis run not found")
+    latest = {r.agent: r for r in reports_for_run(session, run)}
+    if len(latest) < 3 or any(r.status != "ok" for r in latest.values()):
+        return None
+    prefix = f"board:{run.input['instrument_id']}:{board.reports_hash(latest)}"
+    brun = session.scalar(
+        select(WorkflowRun)
+        .options(selectinload(WorkflowRun.tasks))
+        .where(WorkflowRun.kind == "board", WorkflowRun.idempotency_key.startswith(prefix))
+        .order_by(WorkflowRun.id.desc())
+        .limit(1)
+    )
+    return _board_out(session, brun) if brun else None
+
+
+@router.get("/board-runs/{run_id}", response_model=dict[str, Any])
+def get_board(run_id: int, session: SessionDep) -> dict:
+    run = session.get(WorkflowRun, run_id, options=[selectinload(WorkflowRun.tasks)])
+    if run is None or run.kind != "board":
+        raise HTTPException(404, "Board run not found")
+    return _board_out(session, run)
+
+
+def _board_out(session, run: WorkflowRun) -> dict:
+    out = _run_out(run)
+    stages = {t["name"]: t["output"] for t in out["tasks"] if t["output"]}
+    out["facts"] = (stages.get("inputs") or {}).get("facts")
+    out["stages"] = {
+        name: o.get(name) for name, o in stages.items() if name not in ("inputs", "synthesis")
+    }
+    review = session.scalar(
+        select(BoardReview).where(BoardReview.run_id == run.id).order_by(BoardReview.id.desc())
+    )
+    out["decision"] = (
+        {
+            "id": review.id,
+            "decision": review.decision,
+            "confidence": review.confidence,
+            "synthesis": review.synthesis,
+            "provider": review.provider,
+            "model": review.model,
+            "created_at": review.created_at.isoformat() if review.created_at else None,
+        }
+        if review
+        else None
+    )
+    out["analysis_run_id"] = run.input.get("analysis_run_id")
+    out["prompt_version"] = board.BOARD_VERSION
+    return out
+
+
+@router.get("/instruments/{instrument_id}/board-reviews", response_model=list[dict[str, Any]])
+def list_board_reviews(
+    instrument_id: int, session: SessionDep, limit: int = Query(10, ge=1, le=50)
+) -> list[dict]:
+    inst = _instrument(session, instrument_id)
+    rows = session.scalars(
+        select(BoardReview)
+        .where(BoardReview.instrument_id == inst.id)
+        .order_by(BoardReview.id.desc())
+        .limit(limit)
+    )
+    return [
+        {
+            "id": r.id,
+            "run_id": r.run_id,
+            "analysis_run_id": r.analysis_run_id,
+            "decision": r.decision,
+            "confidence": r.confidence,
+            "model": r.model,
+            "created_at": r.created_at.isoformat() if r.created_at else None,
+        }
+        for r in rows
     ]

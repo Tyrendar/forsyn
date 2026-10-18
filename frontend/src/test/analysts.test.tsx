@@ -36,6 +36,7 @@ const technical: AgentRun["reports"][number] = {
 function routes(r: AgentRun) {
   mockFetch((url) => {
     if (url.includes("/agent-runs?")) return [200, [r]];
+    if (url.endsWith("/board")) return [200, null];
     if (url.startsWith("/api/agent-runs/9")) return [200, r];
     return [404, { detail: "Not found" }];
   });

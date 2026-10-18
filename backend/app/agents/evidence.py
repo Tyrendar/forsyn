@@ -280,11 +280,23 @@ def quant_pack(session: Session, inst: Instrument) -> EvidencePack:
     cons, _ = constraints_for(inst)
     pack.notes.append(f"Backtest costs are assumptions: {cost_note}")
     bh = bt.run_backtest(df, "buy_and_hold", {}, costs, cons, ppy, with_walk_forward=False)
+    s200 = df["close"].rolling(200).mean().iloc[-1]
+    if np.isfinite(s200):
+        now = "bull" if df["close"].iloc[-1] > s200 else "bear"
+        pack.add(
+            "Q",
+            f"CURRENT regime: {now} (last close {_f(df['close'].iloc[-1], 6)} vs SMA200 "
+            f"{_f(s200, 6)}). The regime items below are HISTORICAL averages over all past bars "
+            "in each regime, not the current state.",
+            src,
+            at,
+        )
     for reg in bh.regimes:
         if reg["bars"]:
             pack.add(
                 "Q",
-                f"Buy-and-hold in regime '{reg['regime']}': {reg['bars']} bars, mean "
+                f"Historical buy-and-hold in regime '{reg['regime']}': {reg['bars']} past bars, "
+                f"mean "
                 f"{_pct(reg['mean_return_annualized'])}/yr, Sharpe {_f(reg['sharpe'], 3)}",
                 "calc:regimes",
                 at,

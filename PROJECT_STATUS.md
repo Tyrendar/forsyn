@@ -1,6 +1,6 @@
 # Project status
 
-_Last updated: 2026-10-17 · Current milestone: **8 — Specialist agents (complete, not yet committed)**_
+_Last updated: 2026-10-17 · Current milestone: **9 — Investment board (complete, not yet committed)**_
 
 ## Confirmed requirements (from discovery, 2026-10-17)
 
@@ -26,8 +26,8 @@ _Last updated: 2026-10-17 · Current milestone: **8 — Specialist agents (compl
 | 6 | Quant engine and backtesting | ✅ done |
 | 7 | LLM infrastructure | ✅ done |
 | 8 | Specialist agents | ✅ done |
-| 9 | Investment board | next |
-| 10 | Trade planning and risk gate | — |
+| 9 | Investment board | ✅ done |
+| 10 | Trade planning and risk gate | next |
 | 11 | Paper trading and monitoring | — |
 | 12 | Hardening | — |
 
@@ -598,9 +598,90 @@ confirmation, real rate-limit headers, and Gemini's location restriction. Add `M
   macro feeds yet). It correctly reports this as missing data.
 - Analysts run sequentially within a run (independent information, not parallel threads).
 
+## Milestone 9: Investment board
+
+**Built**
+- `app/agents/board.py`: the `board` workflow. It is bounded to a single round with capped list
+  sizes, about 7 LLM calls plus repairs. Stages:
+  - `inputs` (deterministic): loads the three reports and computes checks the board must
+    address: bias disagreement or direct contradiction, weak analysts, a shared-data warning
+    and short-selling availability.
+  - `bull` and `bear` (independent): each builds its case.
+  - `review`: contradictions, weak assumptions, missing evidence and at most 3 questions.
+  - `clarify`: the named analyst answers from its own pack and report only, or says the
+    question can't be answered.
+  - `bull_rebuttal` / `bear_rebuttal`: one rebuttal per side.
+  - `synthesis`: the decision, cited reasoning, bull and bear summaries, unresolved
+    disagreements, uncertainties, invalidation conditions and what would change the decision.
+- `app/agents/board_schemas.py`: Pydantic outputs and deterministic guards:
+  - citations exist;
+  - every argument cites at least one **source** evidence id, so model opinion is never enough;
+  - numbers are grounded;
+  - LONG needs a bullish analyst and SHORT needs a bearish analyst plus short availability;
+  - disagreements must be preserved;
+  - board confidence must be <= the most confident analyst.
+- Re-run only on material change: the board idempotency key is a hash of the exact analyst
+  reports. A re-analysis that reuses cached reports maps to the same board with no LLM calls;
+  `force` re-convenes.
+- Migration `0008`: `board_reviews` stores the decision, confidence, synthesis, deterministic
+  facts and model. Stage outputs live on the workflow tasks.
+- API: `POST /api/agent-runs/{id}/board`, `GET /api/agent-runs/{id}/board` (board for exactly
+  these reports, or null), `GET /api/board-runs/{id}`, `GET /api/instruments/{id}/board-reviews`.
+- UI: an **Investment board** section under the AI analysts. The decision comes first, then
+  reasoning with evidence chips, unresolved disagreements, the app-computed checks, and
+  collapsible debate details (bull vs bear with rebuttals, review findings, clarifications).
+  An incomplete board shows Resume and no decision.
+
+**Tests (executed 2026-10-17)**
+- Backend: 166 passed, 5 skipped (live) on **SQLite and PostgreSQL**. The board tests cover:
+  synthesis guards (forced consensus, confidence above the analysts, short not allowed, long
+  without a bullish analyst, opinion-only citations, invented numbers, unknown ids); deterministic
+  contradiction facts; and the full bounded workflow (exact call counts, case independence,
+  clarification answered from the analyst's own pack, a repaired over-confident synthesis).
+  Also: reuse when reports are unchanged, a 409 when the analysis is incomplete, and an LLM
+  outage leaving the board incomplete with no decision, then resuming.
+- Frontend: 28 passed (decision-first rendering, disagreements kept, convene/resume, no
+  decision when incomplete); `tsc` clean; build OK.
+
+**Live run (Foolad, analysis run 7, Z.ai free GLM Flash)**
+1. Board run 8 (board-v1 on analysis run 7: technical bullish 0.85, quant/fund neutral):
+   **completed** all 8 stages in about 23 min with no failovers. The decision was **WAIT**, 0.5
+   (below the 0.85 cap), with 3 unresolved disagreements kept. The content review found
+   **evidence wording that misled the models**:
+   - "close above SMA50 (4540 vs 3068.86)" was read as SMA50 = 4540;
+   - the historical per-regime buy-and-hold averages were read as the *current* regime, so the
+     reviewer invented a bull/bear "regime contradiction" and the chair kept it.
+
+   The clarification step pushed back correctly: the technical analyst answered that the bear
+   classification is not supported, and other analysts said "not answerable from my evidence"
+   instead of guessing. The fix went into the evidence:
+   - trend items now read "close 4540 is above SMA50 3068.86";
+   - the quant pack states the CURRENT regime and labels regime averages as HISTORICAL
+     (agents-v6, board-v2, regression test added).
+2. Re-run (analysis run 9, about 5 min; board run 10, about 15 min). Technical and quant were
+   both bullish (0.7 / 0.65), fundamental neutral (0.3). SMA levels and the current regime were
+   quoted correctly, and no false contradiction appeared. The board decided **WAIT, 0.4**. Two
+   analysts agreeing did *not* raise confidence. The reasons:
+   - RSI 86.1 overbought, with low relative volume;
+   - a 72% historical drawdown;
+   - the SMA-cross Sharpe CI includes zero;
+   - no fundamental data.
+
+   The real disagreements were preserved: whether the trend-following edge is statistically
+   reliable (SMA-cross vs Donchian OOS), and whether to expect an overbought pullback vs trend
+   continuation.
+
+
+**Limitations**
+- With only GLM Flash available, the "strong" tier falls back to the same fast models, so the
+  advocates, reviewer and chair are the same model family. Model diversity would need more
+  providers (Mistral key, or Gemini/Groq on VPN).
+- The guards enforce grounding and consistency, not good judgement.
+- The board makes no trade plan. Entries, stops, sizing and the independent risk veto are M10.
+
 ## Next step
 
-Milestone 9: investment board. Bullish and bearish cases built from the analyst reports (with
-their evidence references), contradiction and weak-assumption detection, a bounded clarification
-and rebuttal round, and a final synthesis that preserves unresolved disagreement and never
-treats model agreement as proof.
+Milestone 10: trade planning and risk gate. Deterministic conditional trade plans (entry
+trigger/zone, stop, targets, reward-to-risk before/after costs, position size from configured
+risk limits, time exits), plus an independent risk engine that can veto any plan regardless of
+the board.

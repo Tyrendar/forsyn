@@ -422,6 +422,51 @@ export interface AgentRun extends WorkflowRunOut {
   reports: AgentReportRow[];
 }
 
+export interface BoardCase {
+  thesis: string;
+  arguments: CitedOut[];
+  counterpoints: CitedOut[];
+  would_be_wrong_if: string[];
+  confidence: number;
+}
+
+export interface BoardFinding {
+  description: string;
+  involves: string[];
+  evidence: string[];
+}
+
+export interface BoardSynthesis {
+  decision: "BUY / LONG CANDIDATE" | "SELL / SHORT CANDIDATE" | "WAIT" | "NO TRADE" | "ANALYSIS INCOMPLETE";
+  confidence: number;
+  horizon: string;
+  summary: string;
+  reasoning: CitedOut[];
+  bull_case: string;
+  bear_case: string;
+  unresolved_disagreements: { topic: string; positions: string[]; evidence: string[]; would_resolve: string }[];
+  key_uncertainties: string[];
+  invalidation_conditions: string[];
+  what_would_change_decision: string[];
+}
+
+export interface BoardRun extends WorkflowRunOut {
+  analysis_run_id: number;
+  facts: { biases: Record<string, string>; max_confidence: number; shortable: boolean; checks: string[] } | null;
+  stages: {
+    bull?: BoardCase;
+    bear?: BoardCase;
+    review?: { contradictions: BoardFinding[]; weak_assumptions: BoardFinding[]; missing_evidence: string[];
+               questions: { to: string; question: string }[] };
+    clarify?: { to: string; question: string; answerable: boolean; answer: string; evidence: string[];
+                revised_bias: string | null; revised_confidence: number | null }[];
+    bull_rebuttal?: { rebuttals: CitedOut[]; concessions: string[]; revised_confidence: number };
+    bear_rebuttal?: { rebuttals: CitedOut[]; concessions: string[]; revised_confidence: number };
+  };
+  decision: { id: number; decision: BoardSynthesis["decision"]; confidence: number; synthesis: BoardSynthesis;
+              provider: string | null; model: string | null; created_at: string | null } | null;
+}
+
 export class ApiError extends Error {
   constructor(
     public status: number,
@@ -529,6 +574,10 @@ export const api = {
     request<WorkflowRunOut>("POST", `/instruments/${id}/agents/run`, { force: force ? "true" : undefined }),
   agentRun: (runId: number) => get<AgentRun>(`/agent-runs/${runId}`),
   agentRuns: (id: number) => get<WorkflowRunOut[]>(`/instruments/${id}/agent-runs`, { limit: "1" }),
+  startBoard: (analysisRunId: number, force = false) =>
+    request<WorkflowRunOut>("POST", `/agent-runs/${analysisRunId}/board`, { force: force ? "true" : undefined }),
+  boardFor: (analysisRunId: number) => get<BoardRun | null>(`/agent-runs/${analysisRunId}/board`),
+  boardRun: (runId: number) => get<BoardRun>(`/board-runs/${runId}`),
   checkCodal: () => request<VenueCheck>("POST", "/disclosures/check"),
   disclosures: (id: number) =>
     get<{ items: Disclosure[]; source: string; note: string }>(`/instruments/${id}/disclosures`),

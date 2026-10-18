@@ -162,6 +162,31 @@ If no provider produces a valid report, that analyst is marked **incomplete**. T
 stored and nothing is guessed. Reports are AI interpretations of calculated evidence, not
 investment advice.
 
+## Investment board
+
+When all three analyst reports are complete, **Convene board** runs a bounded, adversarial review:
+1. A bull advocate and a bear advocate each build the strongest *evidence-based* case. They
+   work independently and neither sees the other's case.
+2. A reviewer lists contradictions, weak assumptions and missing evidence, and asks the
+   analysts at most 3 targeted questions. Each question is answered by that analyst from its
+   own evidence pack.
+3. Each side gets one rebuttal.
+4. A chair decides: BUY / LONG CANDIDATE, SELL / SHORT CANDIDATE, WAIT, NO TRADE or ANALYSIS
+   INCOMPLETE.
+
+Deterministic guards enforce the rules:
+- Every argument must cite source evidence (T\*/Q\*/F\*); an analyst's opinion alone doesn't
+  count.
+- Numbers must appear in the evidence.
+- A long or short decision needs an analyst with that bias, and a short needs short selling to
+  be available.
+- When the analysts disagree, the disagreement must be recorded; consensus is never forced.
+- Board confidence can't exceed the most confident analyst: agreement between models is not
+  extra evidence.
+
+Identical analyst reports reuse the previous board. If models are unavailable, the board stays
+incomplete and resumable, and no decision is made.
+
 ## Data integrity rules
 
 No fabricated market data. All data is labeled with its source and retrieval time, and

@@ -246,7 +246,7 @@ describe("Technical analysis panel", () => {
     warnings: ["Only 900 bars: SMA200 and long-horizon context are unavailable."],
     indicators: [{ name: "RSI", params: "14 (Wilder)", value: 61.2, unit: "" },
                  { name: "SMA", params: "200", value: null, unit: "" }],
-    trend: { label: "uptrend", strength: "strong", evidence: ["close above SMA50 (1.8 vs 1.5)"] },
+    trend: { label: "uptrend", strength: "strong", evidence: ["close 1.8 is above SMA50 1.5"] },
     momentum: { label: "positive", strength: null, evidence: ["RSI(14) 61.2"] },
     volatility: { atr14: 0.1, atr_pct: 5.5, realized_vol_20: 0.4, annualized: true, periods_per_year: 365 },
     volume: { available: true, relative_volume_20: 1.3 },
