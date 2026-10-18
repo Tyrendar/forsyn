@@ -4,7 +4,8 @@ import { Button } from "@/components/ui/button";
 import { Card, CardTitle } from "@/components/ui/card";
 import { BoardPanel } from "@/components/BoardPanel";
 import { Chips, CitedList, Plain } from "@/components/Evidence";
-import { type AgentReportRow, type LevelOut, api } from "@/lib/api";
+import { AUTO, ModelPicker, ROLE_LABELS } from "@/components/ModelPicker";
+import { type AgentReportRow, type LevelOut, type ModelChoice, type ModelPreferences, api } from "@/lib/api";
 import { cn } from "@/lib/utils";
 
 const TITLES = { technical: "Technical analyst", quantitative: "Quantitative analyst", fundamental: "Fundamental analyst" };
@@ -33,7 +34,7 @@ function Levels({ title, items, lookup }: { title: string; items?: LevelOut[]; l
   );
 }
 
-function ReportCard({ row }: { row: AgentReportRow }) {
+function ReportCard({ row, chosen }: { row: AgentReportRow; chosen?: ModelChoice | null }) {
   const lookup = new Map((row.evidence?.items ?? []).map((e) => [e.id, e.statement]));
   const r = row.report;
   return (
@@ -85,6 +86,8 @@ function ReportCard({ row }: { row: AgentReportRow }) {
           </details>
           <p className="text-xs text-muted-foreground">
             AI interpretation of calculated evidence via {row.provider}/{row.model}
+            {chosen && (chosen.provider !== row.provider || chosen.model !== row.model) &&
+              ` (chosen ${chosen.provider}/${chosen.model} was unavailable or failed; fell back)`}
             {row.cached_from != null && " (reused: same evidence as an earlier run)"}. Not investment advice.
           </p>
         </>
@@ -103,8 +106,21 @@ export function AnalystsPanel({ id }: { id: number }) {
   useEffect(() => {
     if (runId == null && latest.data?.[0]) setRunId(latest.data[0].id);
   }, [latest.data, runId]);
+  const prefs = useQuery({ queryKey: ["modelPreferences"], queryFn: api.modelPreferences });
+  const [models, setModels] = useState<ModelPreferences | null>(null);
+  const [showModels, setShowModels] = useState(false);
+  const [remember, setRemember] = useState(true);
+  useEffect(() => {
+    if (models == null && prefs.data) setModels({ ...AUTO, ...prefs.data.preferences });
+  }, [prefs.data, models]);
+  const current = models ?? AUTO;
   const start = useMutation({
-    mutationFn: (force: boolean) => api.runAgents(id, force),
+    mutationFn: async (force: boolean) => {
+      if (remember && models) {
+        qc.setQueryData(["modelPreferences"], await api.saveModelPreferences(models));
+      }
+      return api.runAgents(id, force, models ?? undefined);
+    },
     onSuccess: (r) => {
       setRunId(r.id);
       qc.invalidateQueries({ queryKey: ["agentRun", r.id] });
@@ -124,6 +140,9 @@ export function AnalystsPanel({ id }: { id: number }) {
       <div className="flex flex-wrap items-center justify-between gap-2">
         <CardTitle className="mb-0">AI analysts</CardTitle>
         <div className="flex gap-2">
+          <Button variant="outline" onClick={() => setShowModels(!showModels)} aria-expanded={showModels}>
+            Models
+          </Button>
           <Button onClick={() => start.mutate(false)} disabled={start.isPending || busy}>
             {busy ? "Analysing…" : r ? "Update analysis" : "Run AI analysts"}
           </Button>
@@ -138,11 +157,36 @@ export function AnalystsPanel({ id }: { id: number }) {
         Three analysts work independently, each seeing only its own evidence pack computed by the app.
         Every claim cites evidence (hover the ids). Uses the AI providers configured on the AI providers page.
       </p>
+      {showModels && prefs.data && (
+        <div className="space-y-2 rounded border p-3">
+          <ModelPicker roles={prefs.data.roles} value={current} options={prefs.data.options} onChange={setModels} />
+          <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
+            <label className="flex items-center gap-1">
+              <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} />
+              Remember as my default
+            </label>
+            <span>
+              Each role tries its chosen model first; if it is unavailable or fails, the best available model
+              answers instead and the report says so. Changing a model starts a new run.
+            </span>
+          </div>
+        </div>
+      )}
+      <p className="text-xs text-muted-foreground">
+        Models:{" "}
+        {(["technical", "quantitative", "fundamental", "board"] as const)
+          .map((role) => `${role === "board" ? "Board" : ROLE_LABELS[role].split(" ")[0]} → ${current[role]?.model ?? "auto"}`)
+          .join(" · ")}
+      </p>
       {start.error && <p className="text-sm text-bad">{start.error.message}</p>}
       {r && (
         <p className="text-xs text-muted-foreground">
           Run #{r.id}: {r.status}
           {r.tasks.map((t) => ` · ${t.name} ${t.status}`).join("")}
+          {r.models && Object.values(r.models).some(Boolean) &&
+            ` · chosen for this run: ${(["technical", "quantitative", "fundamental"] as const)
+              .map((a) => `${a} → ${r.models?.[a]?.model ?? "auto"}`)
+              .join(", ")}`}
         </p>
       )}
       {r?.status === "incomplete" && (
@@ -155,7 +199,7 @@ export function AnalystsPanel({ id }: { id: number }) {
         {(["technical", "quantitative", "fundamental"] as const).map((agent) => {
           const row = [...(r?.reports ?? [])].reverse().find((x) => x.agent === agent);
           return row ? (
-            <ReportCard key={agent} row={row} />
+            <ReportCard key={agent} row={row} chosen={r?.models?.[agent]} />
           ) : busy ? (
             <Card key={agent} className="text-sm text-muted-foreground">
               {TITLES[agent]}: working…
@@ -163,7 +207,7 @@ export function AnalystsPanel({ id }: { id: number }) {
           ) : null;
         })}
       </div>
-      {r?.status === "completed" && <BoardPanel analysis={r} instrumentId={id} />}
+      {r?.status === "completed" && <BoardPanel analysis={r} instrumentId={id} models={current} />}
     </Card>
   );
 }

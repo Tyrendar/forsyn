@@ -170,6 +170,20 @@ provider's reachability and confirmed models, run a self-test, and inspect the f
   task is marked failed and the run *incomplete*, never fabricated. **Resume** re-runs only
   unfinished steps, and runs interrupted by a restart become resumable.
 
+### Choosing models per role
+
+**Models** (next to "Run AI analysts") picks a model for each analyst (technical, quantitative,
+fundamental) and for the investment board, e.g. technical on GLM, quant on gpt-oss, fundamental
+on Llama, board on gpt-oss. The defaults are also editable on the AI providers page.
+
+- A chosen model is tried first. If it is unavailable, rate-limited beyond one retry, or its
+  output fails validation, the usual best-available chain answers. Each report shows the model
+  that actually answered and says when it fell back.
+- "Auto" keeps best-available routing. Paid models can only be chosen when the cost policy
+  allows them.
+- A different choice is a different run. Cached reports are reused only if the chosen model
+  wrote them.
+
 ## AI analysts (specialist agents)
 
 On an instrument page, **Run AI analysts** starts three independent analysts (technical,

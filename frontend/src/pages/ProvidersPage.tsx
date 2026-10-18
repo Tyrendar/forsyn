@@ -1,8 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { AUTO, ModelPicker } from "@/components/ModelPicker";
 import { Card, CardTitle } from "@/components/ui/card";
-import { api, type LlmPolicy, type LlmProvider } from "@/lib/api";
+import { api, type LlmPolicy, type LlmProvider, type ModelPreferences } from "@/lib/api";
 import { cn } from "@/lib/utils";
 
 const STATUS_TEXT: Record<string, string> = {
@@ -129,6 +130,39 @@ function ProviderCard({ p }: { p: LlmProvider }) {
   );
 }
 
+/** Default model per role (also editable from "Models" on an instrument page). */
+function DefaultModelsCard() {
+  const qc = useQueryClient();
+  const prefs = useQuery({ queryKey: ["modelPreferences"], queryFn: api.modelPreferences });
+  const [value, setValue] = useState<ModelPreferences | null>(null);
+  useEffect(() => {
+    if (prefs.data) setValue({ ...AUTO, ...prefs.data.preferences });
+  }, [prefs.data]);
+  const save = useMutation({
+    mutationFn: (v: ModelPreferences) => api.saveModelPreferences(v),
+    onSuccess: (d) => qc.setQueryData(["modelPreferences"], d),
+  });
+  if (!prefs.data || !value) return null;
+  return (
+    <Card className="space-y-2">
+      <CardTitle className="mb-0">Default models per role</CardTitle>
+      <p className="text-xs text-muted-foreground">
+        Pick a model for each analyst and for the investment board, or leave Auto. A chosen model is tried
+        first; if it is unavailable or fails, the best available model answers and the report says so.
+        Models marked "not confirmed" were not seen in the last provider check (Re-check providers).
+      </p>
+      <ModelPicker roles={prefs.data.roles} value={value} options={prefs.data.options} onChange={setValue} />
+      <div className="flex items-center gap-3">
+        <Button onClick={() => save.mutate(value)} disabled={save.isPending}>
+          Save defaults
+        </Button>
+        {save.isSuccess && <span className="text-sm text-ok">Saved.</span>}
+        {save.error && <span className="text-sm text-bad">{save.error.message}</span>}
+      </div>
+    </Card>
+  );
+}
+
 export function ProvidersPage() {
   const qc = useQueryClient();
   const providers = useQuery({ queryKey: ["llmProviders"], queryFn: api.llmProviders });
@@ -182,6 +216,7 @@ export function ProvidersPage() {
       </div>
       {check.error && <p className="text-sm text-bad">{check.error.message}</p>}
       {policy.data && <PolicyCard policy={policy.data} />}
+      <DefaultModelsCard />
 
       {run.data && (
         <Card>

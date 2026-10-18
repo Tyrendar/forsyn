@@ -184,6 +184,7 @@ class Board:
             workflow_task_id=self.ctx.task_id,
             check=check,
             deadline_s=DEADLINE_S,
+            prefer=runner.chosen(self.ctx, "board"),
         )
         return {
             stage: obj.model_dump(),
@@ -233,6 +234,7 @@ def run_clarify(ctx: Ctx) -> dict:
             workflow_task_id=ctx.task_id,
             check=lambda c, ids=pack.ids, g=grounding: check_clarification(c, ids, g),
             deadline_s=DEADLINE_S,
+            prefer=runner.chosen(ctx, role),  # the analyst answers on its own chosen model
         )
         answers.append({"to": role, "question": q["question"], **obj.model_dump()})
         provider, model = out.result.provider, out.result.model

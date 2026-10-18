@@ -271,6 +271,28 @@ def test_structured_output_repair_then_next_provider(sf) -> None:
     assert out.result.provider == "groq" and ans.capital_of_iran == "Tehran"
 
 
+def test_rate_limited_repair_waits_and_keeps_the_model(sf) -> None:
+    """Seen live on Z.ai's one-request free tier: the model answered, the repair hit 429 and the
+    model was dropped. Now the repair waits once and retries on the same model."""
+    http = FakeHttp()
+    http.chat["gemini"] = ['{"sum": "forty-two"}', (429, "busy", {"Retry-After": "1"}), GOOD]
+    gw, _ = make_gateway(sf, http)
+    ans, out = gw.structured("t", "strong", MSG, Answer)
+    assert ans.sum == 42 and out.result.provider == "gemini"
+    http.chat["gemini"] = ['{"sum": "x"}', (429, "busy"), (429, "busy"), GOOD]  # bounded: 1 retry
+    ans, out = gw.structured("t", "strong", MSG, Answer)
+    assert out.result.provider == "groq"
+
+
+def test_preferred_model_goes_first_even_from_another_tier(sf) -> None:
+    http = FakeHttp()
+    gw, _ = make_gateway(sf, http)
+    out = gw.complete("t", "fast", MSG, prefer=("gemini", "gemini-2.5-pro"))
+    assert (out.result.provider, out.result.model) == ("gemini", "gemini-2.5-pro")
+    out = gw.complete("t", "fast", MSG, prefer=("gemini", "no-such-model"))
+    assert any(a.get("skipped") == "unknown" for a in out.attempts) and out.result.model
+
+
 def test_keys_never_leak_into_records_or_errors(sf) -> None:
     http = FakeHttp()
     http.chat["gemini"] = [(401, "invalid")]

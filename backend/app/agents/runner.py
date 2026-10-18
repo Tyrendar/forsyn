@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session, joinedload
 
 from app.agents.evidence import BUILDERS, Evidence, EvidencePack
 from app.agents.schemas import SCHEMAS, check_report
+from app.llm.preferences import ModelPreferences
 from app.models import AnalystReport, Instrument, WorkflowRun
 from app.workflow.engine import Ctx, register
 
@@ -54,10 +55,19 @@ evidence allows.""",
 }
 
 
-def input_hash(agent: str, pack: EvidencePack) -> str:
+def input_hash(agent: str, pack: EvidencePack, prefer: tuple[str, str] | None = None) -> str:
+    """Cache key. A chosen model is part of it (another model's report is not reused); with no
+    choice the key is unchanged, so automatic-routing reports keep being reused."""
     schema = json.dumps(SCHEMAS[agent].model_json_schema(), sort_keys=True)
     raw = f"{agent}|{PROMPT_VERSION}|{hashlib.sha256(schema.encode()).hexdigest()}|{pack.digest()}"
+    if prefer:
+        raw += f"|model={prefer[0]}/{prefer[1]}"
     return hashlib.sha256(raw.encode()).hexdigest()
+
+
+def chosen(ctx: Ctx, role: str) -> tuple[str, str] | None:
+    """The model the user chose for `role` in this run (None = automatic routing)."""
+    return ModelPreferences.model_validate(ctx.input.get("models") or {}).prefer(role)
 
 
 def messages(agent: str, pack: EvidencePack) -> list[dict]:
@@ -83,19 +93,18 @@ def run_agent(ctx: Ctx, agent: str) -> dict:
     pack_dict = ctx.deps["evidence"][agent]
     pack = EvidencePack(**{**pack_dict, "items": []})
     pack.items = [Evidence(**e) for e in pack_dict["items"]]
-    h = input_hash(agent, pack)
+    prefer = chosen(ctx, agent)
+    h = input_hash(agent, pack, prefer)
     inst_id = ctx.input["instrument_id"]
     with ctx.session_factory() as db:
-        cached = db.scalar(
-            select(AnalystReport)
-            .where(
-                AnalystReport.input_hash == h,
-                AnalystReport.status == "ok",
-                AnalystReport.created_at >= datetime.now(UTC) - timedelta(days=CACHE_DAYS),
-            )
-            .order_by(AnalystReport.id.desc())
-            .limit(1)
+        q = select(AnalystReport).where(
+            AnalystReport.input_hash == h,
+            AnalystReport.status == "ok",
+            AnalystReport.created_at >= datetime.now(UTC) - timedelta(days=CACHE_DAYS),
         )
+        if prefer:  # reuse only a report the chosen model wrote, never an earlier fallback's
+            q = q.where(AnalystReport.provider == prefer[0], AnalystReport.model == prefer[1])
+        cached = db.scalar(q.order_by(AnalystReport.id.desc()).limit(1))
         if cached:
             row = AnalystReport(
                 run_id=ctx.run_id,
@@ -136,6 +145,7 @@ def run_agent(ctx: Ctx, agent: str) -> dict:
             workflow_task_id=ctx.task_id,
             check=lambda r: check_report(r, pack.ids, evidence_text, last_close),
             deadline_s=900,  # free reasoning models are slow on full evidence packs
+            prefer=prefer,
         )
     except Exception as exc:
         reasons = [a.get("detail") for a in getattr(exc, "attempts", []) if a.get("detail")]

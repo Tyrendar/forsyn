@@ -97,7 +97,17 @@ PROVIDERS: dict[str, ProviderDef] = {
         "https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/v1",
         "CLOUDFLARE_API_TOKEN",
         (
-            ModelDef("@cf/openai/gpt-oss-120b", "strong", 80, 128 * K, 16 * K, json_mode=False),
+            ModelDef(
+                "@cf/openai/gpt-oss-120b",
+                "strong",
+                80,
+                128 * K,
+                16 * K,
+                json_mode=False,
+                # Reasoning model: at default effort its hidden reasoning used the whole output
+                # budget on analyst prompts and the JSON was cut off (seen live 2026-10-18).
+                extra_body=(("reasoning_effort", "low"),),
+            ),
             ModelDef(
                 "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
                 "fast",

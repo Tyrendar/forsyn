@@ -420,6 +420,31 @@ export interface AgentReportRow {
 
 export interface AgentRun extends WorkflowRunOut {
   reports: AgentReportRow[];
+  models?: ModelPreferences | null;
+}
+
+export type ModelRole = "technical" | "quantitative" | "fundamental" | "board";
+export interface ModelChoice { provider: string; model: string }
+export type ModelPreferences = Record<ModelRole, ModelChoice | null>;
+
+export interface ModelOption {
+  provider: string;
+  provider_name: string;
+  model: string;
+  tier: "strong" | "fast";
+  quality: number;
+  paid: boolean;
+  configured: boolean;
+  provider_status: string;
+  confirmed: boolean;
+  selectable: boolean;
+  blocked_reason: string | null;
+}
+
+export interface ModelPreferencesOut {
+  roles: ModelRole[];
+  preferences: ModelPreferences;
+  options: ModelOption[];
 }
 
 export interface BoardCase {
@@ -452,6 +477,7 @@ export interface BoardSynthesis {
 
 export interface BoardRun extends WorkflowRunOut {
   analysis_run_id: number;
+  models?: ModelPreferences | null;
   facts: { biases: Record<string, string>; max_confidence: number; shortable: boolean; checks: string[] } | null;
   stages: {
     bull?: BoardCase;
@@ -695,8 +721,9 @@ export const api = {
   runSelftest: () => request<WorkflowRunOut>("POST", "/workflows/selftest"),
   workflow: (id: number) => get<WorkflowRunOut>(`/workflows/${id}`),
   resumeWorkflow: (id: number) => request<WorkflowRunOut>("POST", `/workflows/${id}/resume`),
-  runAgents: (id: number, force = false) =>
-    request<WorkflowRunOut>("POST", `/instruments/${id}/agents/run`, { force: force ? "true" : undefined }),
+  // Model choice per run; omitted = the saved defaults.
+  runAgents: (id: number, force = false, models?: ModelPreferences) =>
+    post<WorkflowRunOut>(`/instruments/${id}/agents/run${force ? "?force=true" : ""}`, models ? { models } : {}),
   agentRun: (runId: number) => get<AgentRun>(`/agent-runs/${runId}`),
   agentRuns: (id: number) => get<WorkflowRunOut[]>(`/instruments/${id}/agent-runs`, { limit: "1" }),
   openPaper: (planId: number) => request<PaperPosition>("POST", `/trade-plans/${planId}/paper`),
@@ -712,8 +739,11 @@ export const api = {
     request<{ acknowledged: number }>("POST", "/alerts/acknowledge", {
       alert_id: alertId == null ? undefined : String(alertId),
     }),
-  startBoard: (analysisRunId: number, force = false) =>
-    request<WorkflowRunOut>("POST", `/agent-runs/${analysisRunId}/board`, { force: force ? "true" : undefined }),
+  startBoard: (analysisRunId: number, force = false, models?: ModelPreferences) =>
+    post<WorkflowRunOut>(`/agent-runs/${analysisRunId}/board${force ? "?force=true" : ""}`, models ? { models } : {}),
+  modelPreferences: () => get<ModelPreferencesOut>("/llm/preferences"),
+  saveModelPreferences: (prefs: ModelPreferences) =>
+    post<ModelPreferencesOut>("/llm/preferences", prefs, "PUT"),
   boardFor: (analysisRunId: number) => get<BoardRun | null>(`/agent-runs/${analysisRunId}/board`),
   boardRun: (runId: number) => get<BoardRun>(`/board-runs/${runId}`),
   riskSettings: () => get<{ settings: RiskSettings; required: string[] }>("/risk/settings"),

@@ -7,6 +7,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import selectinload
 
 from app.db import SessionDep
+from app.llm import preferences
 from app.llm.gateway import Gateway
 from app.llm.runtime import get_engine_runtime, get_gateway
 from app.models import LlmCall, LlmProviderState, WorkflowRun
@@ -206,3 +207,29 @@ def resume(run_id: int, session: SessionDep, engine: EngineDep) -> dict:
         raise HTTPException(409, "This run is already executing")
     session.refresh(run)
     return _run_out(run)
+
+
+# ---------- model choice per role ----------
+
+
+@router.get("/llm/preferences", response_model=dict[str, Any])
+def get_preferences(session: SessionDep, gw: GatewayDep) -> dict:
+    """Saved default model per role (null = automatic best-available routing) and the models
+    that can be chosen, with what the last provider check knew about them."""
+    return {
+        "roles": list(preferences.ROLES),
+        "preferences": preferences.load(session).model_dump(),
+        "options": preferences.options(session, gw),
+    }
+
+
+@router.put("/llm/preferences", response_model=dict[str, Any])
+def put_preferences(
+    body: preferences.ModelPreferences, session: SessionDep, gw: GatewayDep
+) -> dict:
+    try:
+        preferences.validate(gw, body)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+    preferences.save(session, body)
+    return get_preferences(session, gw)

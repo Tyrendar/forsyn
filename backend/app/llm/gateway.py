@@ -250,11 +250,27 @@ class Gateway:
     # ---------- completion with failover ----------
 
     def eligible(
-        self, tier: str, need_tokens: int, json_needed: bool, exclude: set[tuple[str, str]]
+        self,
+        tier: str,
+        need_tokens: int,
+        json_needed: bool,
+        exclude: set[tuple[str, str]],
+        prefer: tuple[str, str] | None = None,
     ) -> tuple[list[tuple[ProviderDef, ModelDef]], list[dict]]:
+        """Eligible (provider, model) pairs, best first. A `prefer`red model (the user's choice
+        for a role) goes first, from any tier, but must pass the same checks; the usual chain
+        follows as fallback."""
         ok, skipped = [], []
         states = {code: self.probe(code) for code in self.providers if self.configured(code)}
-        for p, m in candidates(tier, self.providers, self.s.llm_prefer_free):
+        chain = candidates(tier, self.providers, self.s.llm_prefer_free)
+        if prefer:
+            p = self.providers.get(prefer[0])
+            m = next((x for x in p.models if x.id == prefer[1]), None) if p else None
+            if m is None:
+                skipped.append({"provider": prefer[0], "model": prefer[1], "skipped": "unknown"})
+            else:
+                chain = [(p, m)] + [(a, b) for a, b in chain if (a.code, b.id) != prefer]
+        for p, m in chain:
             reason = None
             if (p.code, m.id) in exclude:
                 reason = "excluded"
@@ -290,9 +306,10 @@ class Gateway:
         workflow_task_id: int | None = None,
         exclude: set[tuple[str, str]] | None = None,
         deadline_s: float | None = None,
+        prefer: tuple[str, str] | None = None,
     ) -> Outcome:
         need = sum(len(m.get("content", "")) for m in messages) // 3 + max_tokens
-        cands, attempts = self.eligible(tier, need, json_mode, exclude or set())
+        cands, attempts = self.eligible(tier, need, json_mode, exclude or set(), prefer)
         start, total = self.clock(), 0
         for p, m in cands:
             for i in range(3):  # bounded retries per model
@@ -345,6 +362,7 @@ class Gateway:
         workflow_task_id: int | None = None,
         check: Callable[[T], None] | None = None,
         deadline_s: float | None = None,
+        prefer: tuple[str, str] | None = None,
     ) -> tuple[T, Outcome]:
         """Completion validated against `schema`. One repair round per model; a model that still
         returns invalid output is excluded and the next candidate is tried."""
@@ -361,8 +379,9 @@ class Gateway:
         while True:
             try:
                 out = self.complete(
-                    task, tier, msgs, True, max_tokens, workflow_task_id, exclude, deadline_s
-                )
+                    task, tier, msgs, True, max_tokens, workflow_task_id, exclude, deadline_s,
+                    prefer,
+                )  # fmt: skip
             except LlmUnavailable as exc:
                 raise LlmUnavailable(str(exc), log + exc.attempts) from exc
             log += out.attempts
@@ -395,16 +414,26 @@ class Gateway:
                     ]
                     p = self.providers[r.provider]
                     m = next(x for x in p.models if x.id == r.model)
-                    try:
-                        with self.sems[p.code]:
-                            r = self.client(p).chat(
-                                m.id, fix, max_tokens, 0.0, m.json_mode, dict(m.extra_body)
-                            )
-                        self._record(p.code, m.id, task, workflow_task_id, r, None)
-                    except LlmError as err:
-                        self._record(p.code, m.id, task, workflow_task_id, None, err)
-                        log.append({"provider": p.code, "model": m.id, "error": err.kind})
+                    repaired = None
+                    # A rate limit on the repair is temporary (e.g. Z.ai's one-request-at-a-time
+                    # free tier): wait once and retry rather than dropping a model that answered.
+                    for i in range(2):
+                        try:
+                            with self.sems[p.code]:
+                                repaired = self.client(p).chat(
+                                    m.id, fix, max_tokens, 0.0, m.json_mode, dict(m.extra_body)
+                                )
+                            self._record(p.code, m.id, task, workflow_task_id, repaired, None)
+                            break
+                        except LlmError as err:
+                            self._record(p.code, m.id, task, workflow_task_id, None, err)
+                            log.append({"provider": p.code, "model": m.id, "error": err.kind})
+                            if i or err.kind != "rate_limited":
+                                break
+                            self.sleep(min(self.max_wait_s, err.retry_after or 5) + random.random())
+                    if repaired is None:
                         break
+                    r = repaired
             exclude.add((r.provider, r.model))
 
 

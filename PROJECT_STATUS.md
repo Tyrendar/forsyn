@@ -1001,6 +1001,68 @@ NaN/inf/None. Only one TSE stock (Foolad) is stored, so a second TSE name was no
 - The deflated Sharpe with 3 trials uses a crude variance estimate.
 - Cross-asset daily correlations are understated by non-synchronous closes; TEDPIX is missing.
 
+## Follow-up: model choice per role (2026-10-18)
+
+**Built**
+- Gateway `prefer=(provider, model)`: the chosen model goes first, from either tier, and passes
+  the same eligibility checks (configured, confirmed, paid policy, circuit breaker, budget). The
+  usual chain follows as fallback. Unknown models are skipped and recorded.
+- `app/llm/preferences.py` plus migration `0011` (`model_preferences`): saved defaults for
+  technical / quantitative / fundamental / board. Unknown and disallowed-paid choices are
+  rejected (422). An options list shows provider status and confirmation from the last check;
+  building it makes no network calls.
+- Runs: `POST .../agents/run` and `POST .../board` take an optional
+  `{"models": {...}}` (defaults when omitted), stored in the run input:
+  - the idempotency key includes a short hash of the choice, so a different choice is a
+    different run;
+  - board stages use the board choice; clarifications use each analyst's own choice;
+  - the cache key includes the chosen model, and a cached report is reused only if that
+    model wrote it.
+- UI: a **Models** picker on the analysts panel (remember-as-default, the run's chosen models,
+  "fell back" note per report), the board uses the board choice, and a **Default models per
+  role** card on the AI providers page.
+
+**Bugs found and fixed during live checks**
+- Cloudflare `gpt-oss-120b` is a reasoning model. At default effort its hidden reasoning used the
+  whole 3,000-token budget and the JSON was cut off, so the call was rejected as malformed. It now
+  sends `reasoning_effort: "low"` (complete answer in about 2,450 tokens).
+- A cached report written by a *fallback* model was reused under the chosen model's key, so the
+  chosen model was never retried. Now reuse needs a report written by the chosen model.
+- Run keys with long model ids overflowed the 200-character key column on Postgres (500 error).
+  The key now holds a hash of the choice.
+- A rate-limited **repair** call (Z.ai free tier: one request at a time) dropped a model that
+  had answered. The repair now waits once (respecting Retry-After) and retries.
+
+**Tests (executed 2026-10-18):** backend 240 passed, 5 skipped on SQLite and PostgreSQL;
+frontend 33 passed; `tsc` clean; build OK. New tests cover:
+- preference validation (unknown, paid);
+- per-role routing and per-run overrides;
+- cache separation, including no reuse of fallback reports;
+- fallback for an unavailable choice;
+- board vs clarification routing;
+- long-id key length on Postgres;
+- cross-tier `prefer`;
+- the rate-limited repair retry;
+- the picker UI.
+
+**Live (Foolad, choices passed per run, saved defaults untouched)**
+
+| Role | Chosen | Answered by | Why |
+|---|---|---|---|
+| Quantitative | Cloudflare gpt-oss-120b | gpt-oss-120b | As chosen, after the reasoning-effort fix |
+| Fundamental | Cloudflare Llama 3.3 70B | Llama 3.3 70B | As chosen. In an earlier run its output failed the evidence guards and fell back |
+| Technical | Z.ai GLM-4.7-Flash | GLM-4.5-Flash | GLM-4.7 answered and was repaired, but its output still failed the guards, so the fallback was correct |
+| Board | Cloudflare gpt-oss-120b | gpt-oss-120b | All 6 board stages, about 7 min. The decision was WAIT 0.55; clarifications ran on the fundamental analyst's chosen Llama |
+
+**Limitations**
+- Mistral's key works, but its account limit is 0 requests/minute until the free plan is
+  activated in the Mistral console. It is tried in fallback chains and fails with 429 each time.
+- Guards keep weaker models honest but can reject them often. Llama 3.3 70B on the fundamental
+  pack and GLM-4.7-Flash on the technical pack fail validation some of the time, and the report
+  then shows the fallback model.
+- Cloudflare's free tier is about 10,000 neurons/day shared across models. Heavy use falls back to
+  Z.ai.
+
 ## Next step
 
 All 12 milestones are complete. Possible follow-ups:
