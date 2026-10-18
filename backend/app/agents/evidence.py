@@ -13,14 +13,18 @@ import numpy as np
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.analysis.technical import annualization, technical_report
+from app.analysis.technical import BENCHMARKS, annualization, technical_report
 from app.marketdata import registry
 from app.marketdata.series import adjustment_mode, load_series
+from app.marketdata.tsetmc import TEDPIX
 from app.marketdata.types import Timeframe
 from app.models import AssetClass, Bar, CorporateAction, Disclosure, Instrument, Venue
 from app.quant import backtest as bt
+from app.quant import conditional as qc
+from app.quant import liquidity as ql
 from app.quant import stats as qs
-from app.quant.presets import constraints_for, cost_preset
+from app.quant import volatility as qv
+from app.quant.presets import constraints_for, cost_preset, reference_only
 
 
 @dataclass
@@ -93,6 +97,232 @@ def _timeframes(session: Session, inst: Instrument) -> list[Timeframe]:
         session.scalars(select(Bar.timeframe).where(Bar.instrument_id == inst.id).distinct())
     )
     return [tf for tf in (Timeframe.D1, Timeframe.H4, Timeframe.H1) if tf.value in have]
+
+
+# ---------- locally computed statistics shared by the packs ----------
+
+
+def _year_bars(ppy: float | None) -> int:
+    return int(round(ppy)) if ppy else 252
+
+
+def _ci(ci, fmt=None) -> str:
+    fmt = fmt or _pct
+    return f"{fmt(ci[0])} to {fmt(ci[1])}" if ci else "n/a"
+
+
+def _small(n: int) -> str:
+    return f" SMALL SAMPLE (n<{qc.MIN_N}): not statistically reliable." if n < qc.MIN_N else ""
+
+
+def _hit_rate_items(pack: EvidencePack, prefix: str, inst: Instrument, df, ppy, src, at,
+                    tag: str = "") -> None:  # fmt: skip
+    if reference_only(inst):
+        pack.missing.append(
+            f"{tag}Target/stop hit rates not computed: prices are reference quotes, not "
+            "executable trades."
+        )
+        return
+    cons, _ = constraints_for(inst)
+    for d in ("long", "short") if cons.allow_short else ("long",):
+        st = qc.hit_rate_study(
+            df, _year_bars(ppy), cons.skip_locked, d, skip_locked=cons.skip_locked
+        )
+        res = [r for r in st["results"] if r["n"]]
+        if not res:
+            pack.missing.append(f"{tag}{d} hit rates: no completed past trades in a similar state.")
+            continue
+        s = 1 if d == "long" else -1
+        parts = [
+            f"{s * r['k']:+d}/{-s * r['k']:+d} ATR: target first {_pct(r['p_target'])} (95% CI "
+            f"{_ci(r['p_target_ci95'])}), stop {_pct(r['stop'] / r['n'])}, neither "
+            f"{_pct(r['timeout'] / r['n'])}, n={r['n']}"
+            for r in res
+        ]
+        skipped = sum(r["unexecutable_entries"] for r in res)
+        pack.add(
+            prefix,
+            f"{tag}Empirical {d} target-vs-stop hit rates (Wilson CI) after past bars in "
+            f"today's state (matched on {', '.join(st['used'])}; entry next open, ATR(14) at "
+            "signal, 20-session window, bar touching both = stop"
+            + (", locked sessions not executable" if cons.skip_locked else "")
+            + "): "
+            + "; ".join(parts)
+            + (f"; {skipped} entries skipped on locked sessions" if skipped else "")
+            + _small(min(r["n"] for r in res)),
+            "calc:hit-rates",
+            at,
+        )
+
+
+def _lock_items(pack: EvidencePack, prefix: str, inst: Instrument, df, at, tag="",
+                full: bool = True) -> None:  # fmt: skip
+    cons, _ = constraints_for(inst)
+    if not cons.skip_locked:
+        pack.notes.append(f"{tag}Locked-session statistics not applicable: no price-limit locks.")
+        return
+    ref = reference_only(inst)
+    s = ql.lock_stats(df)
+    word = "single-quote" if ref else "locked"
+    what = (
+        "Single-quote sessions (high = low, reference series)"
+        if ref
+        else "Locked sessions (high = low: price-limit queue, not executable)"
+    )
+    text = (
+        f"{tag}{what}: {_pct(s['locked_share'])} of {s['n']} bars (up {_pct(s['up_share'])}, "
+        f"down {_pct(s['down_share'])}); last {s['recent_n']} bars "
+        f"{_pct(s['recent_locked_share'])}; current: {s['current']}"
+        + (f" for {s['current_streak']} session(s)" if s["current_streak"] else "")
+    )
+    if full:
+        text += (
+            f"; longest {word}-down streak {s['longest_down']} sessions"
+            + (f" (ended {s['longest_down_end']})" if s["longest_down_end"] else "")
+            + f", longest {word}-up streak {s['longest_up']}"
+            + (f" (ended {s['longest_up_end']})" if s["longest_up_end"] else "")
+        )
+    if s["down_after_down_n"] and not ref:
+        text += (
+            f"; P(locked down next session | locked down today) "
+            f"{_pct(s['p_down_after_down'])} (Wilson 95% CI {_ci(s['p_down_after_down_ci95'])}, "
+            f"n={s['down_after_down_n']}) vs {_pct(s['down_share'])} on any day: exit risk"
+            + _small(s["down_after_down_n"])
+        )
+    pack.add(prefix, text, "calc:locks", at)
+
+
+def _conditional_items(pack: EvidencePack, df, ppy, locks: bool, at) -> None:
+    st = qc.similar_state(df, _year_bars(ppy), locks)
+    state = "; ".join(v for v in st["state"].values() if v is not None)
+    extra = ""
+    if st["dropped"]:
+        extra += f" (dropped {', '.join(st['dropped'])}: fewer than {qc.MIN_N} independent matches)"
+    if st["unknown"]:
+        extra += f" (not yet computable: {', '.join(st['unknown'])})"
+    pack.add(
+        "Q",
+        f"CURRENT state on {str(st['as_of'])[:10]}: {state}. Similar-state studies match past "
+        f"bars on: {', '.join(st['used'])}{extra}. Each past bar's state uses only data up to "
+        "that bar.",
+        "calc:conditional",
+        at,
+    )
+    for r in qc.forward_returns(df, st["mask"]):
+        h = r["horizon"]
+        if not r["n"]:
+            pack.missing.append(f"Forward {h}-session returns: no past bar matched today's state.")
+            continue
+        pack.add(
+            "Q",
+            f"Forward {h}-session return after past bars in today's state: n={r['n']} "
+            f"non-overlapping ({r['n_overlapping']} overlapping), median {_pct(r['median'])}, "
+            f"mean {_pct(r['mean'])} (bootstrap 95% CI {_ci(r['mean_ci95'])}), positive "
+            f"{_pct(r['positive'])}, p10/p90 {_pct(r['p10'])}/{_pct(r['p90'])}; all past bars: "
+            f"mean {_pct(r['baseline_mean'])}, positive {_pct(r['baseline_positive'])} "
+            f"(n={r['baseline_n']})." + _small(r["n"]),
+            "calc:conditional",
+            at,
+        )
+
+
+def _vol_items(pack: EvidencePack, df, ppy, at) -> None:
+    v = qv.vol_forecast(df["close"], year_bars=_year_bars(ppy))
+    if v is None:
+        pack.missing.append("Volatility forecast: fewer than 60 returns.")
+        return
+    c = float(df["close"].iloc[-1])
+    sd20 = v["ewma"][20]
+    pack.add(
+        "Q",
+        f"Volatility forecast (one-sigma log return): EWMA(lambda {v['lam']}) 1-session "
+        f"{_pct(v['ewma'][1])}, 5-session {_pct(v['ewma'][5])}, 20-session {_pct(sd20)} "
+        f"(20-session band {_f(c * np.exp(-sd20), 6)} to {_f(c * np.exp(sd20), 6)}); realized "
+        f"per-session sigma last 20 sessions {_pct(v['realized_20'])}, last {v['year_bars']} "
+        f"{_pct(v['realized_year'])}; past 95% EWMA bands were exceeded on "
+        f"{_pct(v['band_breach'])} of {v['band_n']} sessions (5% if calibrated).",
+        "calc:volatility",
+        at,
+    )
+    g = v["garch"]
+    if g["ok"]:
+        gh = v["garch_h"]
+        half = np.log(0.5) / np.log(g["persistence"])
+        pack.add(
+            "Q",
+            f"GARCH(1,1) fit on the last {g['n']} returns: alpha {_f(g['alpha'], 3)}, beta "
+            f"{_f(g['beta'], 3)}, persistence {_f(g['persistence'], 3)} (shock half-life "
+            f"{_f(half, 3)} sessions); forecast sigma 1-session {_pct(gh[1])}, 5-session "
+            f"{_pct(gh[5])}, 20-session {_pct(gh[20])}; long-run per-session sigma "
+            f"{_pct(float(np.sqrt(g['long_run_var'])))}.",
+            "calc:volatility",
+            at,
+        )
+    else:
+        pack.missing.append(f"GARCH(1,1) not reported: {g['reason']}.")
+
+
+def _cross_refs(inst: Instrument) -> list[tuple[str, list[str], tuple[str, ...]]]:
+    """Per-market reference series: (label, venue codes, candidate external ids in order of
+    preference; the first with stored daily bars is used). Driven by venue/instrument metadata."""
+    kind = registry.VENUES[inst.venue.code].kind if inst.venue.code in registry.VENUES else ""
+    codes = lambda k: [c for c, v in registry.VENUES.items() if v.kind == k]  # noqa: E731
+    refs = []
+    if kind == "tsetmc":
+        refs.append(("TEDPIX (TSE all-share index)", codes("tsetmc"), (TEDPIX,)))
+    elif inst.asset_class == AssetClass.CRYPTO:
+        refs.append(("BTC/USDT (KuCoin spot)", ["kucoin"], ("BTC-USDT",)))
+    elif (b := BENCHMARKS.get(inst.venue.code)) and (not b[2] or inst.asset_class in b[2]):
+        refs.append((b[1], [b[0]], (b[1],)))
+    if inst.quote_currency == "IRR":
+        refs += [
+            ("free-market USD/IRR", ["tgju"], ("price_dollar_rl",)),
+            ("Tehran gold", ["tgju"], ("geram18", "sekee")),
+        ]
+    return refs
+
+
+def _cross_items(session: Session, pack: EvidencePack, inst: Instrument, df, at) -> None:
+    refs = _cross_refs(inst)
+    if not refs:
+        pack.notes.append("No cross-asset reference series are defined for this market.")
+    for label, codes, exts in refs:
+        found = [
+            session.scalar(
+                select(Instrument)
+                .join(Venue)
+                .where(Venue.code.in_(codes), Instrument.external_id == e)
+            )  # fmt: skip
+            for e in exts
+        ]
+        if any(f is not None and f.id == inst.id for f in found):
+            continue  # the instrument is its own reference
+        series = (load_series(session, f, Timeframe.D1, adjusted=_adjust(f, Timeframe.D1))
+                  for f in found if f is not None)  # fmt: skip
+        other = next((ls for ls in series if ls.rows), None)
+        if other is None:
+            pack.missing.append(f"Cross-asset: no daily {label} series stored; no beta to it.")
+            continue
+        d, w = (qs.aligned_beta(df["close"], other.frame()["close"], s) for s in (1, 5))
+        if d["beta"] is None:
+            pack.missing.append(f"Cross-asset: only {d['n']} aligned daily returns with {label}.")
+            continue
+        text = (
+            f"Cross-asset vs {other.instrument.symbol} ({other.instrument.venue.code}), "
+            f"{d['dates']} common dates from {d['start']}: daily log-return beta "
+            f"{_f(d['beta'], 3)}, correlation {_f(d['corr'], 3)} (n={d['n']})"
+        )
+        if w["beta"] is not None:
+            text += (
+                f"; 5-session non-overlapping beta {_f(w['beta'], 3)}, correlation "
+                f"{_f(w['corr'], 3)} (n={w['n']})"
+            )
+        pack.add("Q", text, "calc:cross-asset", at)
+    if any(e.source == "calc:cross-asset" for e in pack.items):
+        pack.notes.append(
+            "Cross-asset betas use the last 500 common dates; non-synchronous closes and "
+            "untraded days understate daily correlation."
+        )
 
 
 # ---------- technical ----------
@@ -215,6 +445,10 @@ def technical_pack(session: Session, inst: Instrument) -> EvidencePack:
                 src,
                 at,
             )
+        if tf == Timeframe.D1:
+            df = ls.frame()
+            _hit_rate_items(pack, "T", inst, df, annualization(ls, df), src, at, "[1d] ")
+            _lock_items(pack, "T", inst, df, at, "[1d] ", full=False)
         pack.notes += [f"[{tf.value}] {w}" for w in r["warnings"]]
     pack.notes += [f"Source: {n}" for n in load_series(session, inst, tfs[0]).notes]
     return pack
@@ -234,7 +468,11 @@ def quant_pack(session: Session, inst: Instrument) -> EvidencePack:
     ls = load_series(session, inst, tf, adjusted=_adjust(inst, tf))
     df = ls.frame()
     if len(df) < 100:
-        pack.missing.append(f"Only {len(df)} daily bars: too few for statistics or backtests.")
+        pack.missing.append(
+            f"Only {len(df)} daily bars: too few for return statistics, similar-state studies, "
+            "hit rates, volatility forecasts, locked-session and cross-asset statistics, or "
+            "backtests (need >= 100)."
+        )
         return pack
     ppy, at, src = annualization(ls, df), df.index[-1].isoformat(), "calc:stats 1d"
     r = qs.simple_returns(df["close"])
@@ -276,6 +514,7 @@ def quant_pack(session: Session, inst: Instrument) -> EvidencePack:
             src,
             at,
         )
+    _vol_items(pack, df, ppy, at)
     costs, cost_note = cost_preset(inst)
     cons, _ = constraints_for(inst)
     pack.notes.append(f"Backtest costs are assumptions: {cost_note}")
@@ -301,10 +540,19 @@ def quant_pack(session: Session, inst: Instrument) -> EvidencePack:
                 "calc:regimes",
                 at,
             )
+    _conditional_items(pack, df, ppy, cons.skip_locked, at)
+    _hit_rate_items(pack, "Q", inst, df, ppy, src, at)
+    _lock_items(pack, "Q", inst, df, at)
+    _cross_items(session, pack, inst, df, at)
+    trials = []  # (name, per-period returns) for the multiple-testing check
     for name, params in STRATEGY_SET:
         res = bt.run_backtest(df, name, params, costs, cons, ppy, with_walk_forward=True)
         m, wf = res.metrics, res.walk_forward or {}
         oos = (wf.get("out_of_sample") or {}).get("sharpe", {}).get("value")
+        run = bt.simulate(df, bt.signals(df, name, res.params), costs, cons)
+        trials.append((name, run.equity.pct_change().dropna()))
+        tr = [t.net_return for t in run.trades if t.exit_ts is not None]
+        boot = qs.trade_bootstrap_total(tr)
         pack.add(
             "Q",
             f"Backtest {name} {res.params}: total {_pct(m['total_return'])} vs buy-and-hold "
@@ -312,15 +560,40 @@ def quant_pack(session: Session, inst: Instrument) -> EvidencePack:
             f"{_pct(m['max_drawdown'])}; {m['trades_closed']} trades, win rate "
             f"{_pct(m['win_rate'])}, expectancy/trade {_pct(m['expectancy_per_trade'])}; "
             f"walk-forward OOS Sharpe {_f(oos, 3)} vs in-sample "
-            f"{_f(wf.get('mean_in_sample_sharpe'), 3)}",
+            f"{_f(wf.get('mean_in_sample_sharpe'), 3)}; trade-bootstrap 95% CI of the "
+            f"compounded closed-trade return {_ci(boot)} (n={len(tr)} trades)"
+            + (" (unreliable: few trades)" if len(tr) < qc.MIN_N else ""),
             "calc:backtest",
             at,
         )
         pack.notes += [f"{name}: {w}" for w in res.warnings[2:]]
+    _multiple_testing(pack, trials, ppy, at)
     pack.notes.append(
         "Backtests use next-bar execution; results describe the past, not the future."
     )
     return pack
+
+
+def _multiple_testing(pack: EvidencePack, trials, ppy, at) -> None:
+    srs = [float(r.mean() / r.std(ddof=1)) if r.std(ddof=1) > 0 else 0.0 for _, r in trials]
+    i = int(np.argmax(srs))
+    name, r = trials[i]
+    d = qs.deflated_sharpe(srs[i], srs, len(r), float(r.skew()), float(r.kurt()) + 3)
+    if d is None:
+        pack.missing.append("Deflated Sharpe ratio: not computable (too few returns or trials).")
+        return
+    shown = f"Sharpe {_f(srs[i] * np.sqrt(ppy), 3)}" if ppy else f"per-bar Sharpe {_f(srs[i], 3)}"
+    pack.add(
+        "Q",
+        f"Multiple testing: {d['trials']} strategies were tested on the same history; the best, "
+        f"{name}, has {shown}. Probability its true Sharpe is above "
+        f"zero: {_pct(d['psr'])} ignoring selection, {_pct(d['dsr'])} after deflating for "
+        f"selecting the best of {d['trials']} (deflated Sharpe ratio, T={d['t']} bars). With "
+        "only 3 trials the variance across trials is a crude estimate; walk-forward results "
+        "already account for the parameter grids.",
+        "calc:robustness",
+        at,
+    )
 
 
 # ---------- fundamental ----------

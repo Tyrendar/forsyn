@@ -1,6 +1,6 @@
 # Project status
 
-_Last updated: 2026-10-18 · Current milestone: **12 — Hardening (complete, not yet committed). All 12 milestones done.**_
+_Last updated: 2026-10-18 · All 12 milestones done; post-M12: richer local quantitative evidence for the analysts._
 
 ## Confirmed requirements (from discovery, 2026-10-17)
 
@@ -915,6 +915,91 @@ health poll during a deliberate backend restart.
 - Daily-bar simulation: intraday order is unknown, so the worse case is assumed.
 - No authentication: single user on loopback by design.
 - The GitHub remote is not configured: commits are local until a repository URL is provided.
+
+## Post-M12: richer local quantitative evidence (2026-10-18)
+
+The analysts now interpret more statistics that are computed locally in Python; the LLM still
+computes nothing. All logic is market-generic: behaviour comes from venue/instrument metadata
+(`constraints_for`, `reference_only`, venue kind, asset class, quote currency), never symbols.
+
+**Added** (`app/quant/conditional.py`, `volatility.py`, `liquidity.py`, additions to `stats.py`;
+wired in `app/agents/evidence.py`; `PROMPT_VERSION` → `agents-v7`)
+- *Similar-state study*: today's state from SMA200 regime, RSI(14) zone, distance to the 52-week
+  high, a 20-bar breakout in the last 5 bars and, on lock markets, the locked-up/down streak.
+  Every past bar's state uses only data up to that bar. Features are dropped (last first) until
+  ≥ 30 non-overlapping matches exist; the evidence names the features used and dropped.
+  Forward 5/10/20-session returns: n (non-overlapping) and overlapping count, median, mean with
+  bootstrap 95% CI, % positive, p10/p90, and the all-bars baseline. n < 30 → "SMALL SAMPLE".
+- *Target-vs-stop hit rates* (`hit_rate_study`, callable by the planner later; not wired into
+  it, so the risk gate is unchanged): ±1/2/3 ATR(14), entry next open, 20-session window,
+  non-overlapping trades, Wilson CI; locked sessions are neither entries nor touches; a bar
+  touching both levels counts as a stop. Short side only where shorting is allowed.
+  Not computed for reference quotes (TGJU) → `missing`.
+- *Volatility*: EWMA(0.94) 1/5/20-session sigma and price band, realized 20-session and 1-year
+  sigma, calibration (share of past sessions outside the 95% EWMA band). GARCH(1,1) by SLSQP
+  (scipy only), reported only if it converges with ≥ 500 returns, alpha > 0 and persistence
+  < 0.998; otherwise the reason goes to `missing`.
+- *Backtest robustness*: deflated Sharpe ratio (Bailey & López de Prado) for the best of the
+  3 strategies, plus a trade-bootstrap 95% CI of each strategy's compounded closed-trade return.
+- *Locked sessions* (lock markets only): share of locked bars (all/up/down, last 250), current
+  streak, longest streaks, P(locked down tomorrow | locked down today) with Wilson CI (exit
+  risk). For TGJU it is labelled "single-quote sessions" without the exit-risk line.
+- *Cross-asset*: beta/correlation of daily and 5-session non-overlapping log returns after
+  aligning prices on common dates (last 500 dates). References that are not stored are listed
+  in `missing`.
+- Technical pack (1d): the hit-rate line and a short locked-session line.
+
+**Which statistic applies where**
+
+| Statistic | TSE / IFB | Crypto spot | Crypto perpetual | US stock / ETF (Yahoo) | FX / metal futures (Yahoo) | TGJU reference |
+|---|---|---|---|---|---|---|
+| Similar-state forward returns | ✅ (+ lock feature) | ✅ | ✅ | ✅ | ✅ | ✅ (+ single-quote feature) |
+| Hit rates | long; locks not executable | long | long + short | long | long + short (FX/futures) | ❌ reference quotes |
+| EWMA / GARCH volatility | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Deflated Sharpe, trade bootstrap | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ (backtests on quotes) |
+| Locked-session stats | ✅ | n/a (note) | n/a (note) | n/a (note) | n/a (note) | single-quote days |
+| Cross-asset | TEDPIX\*, USD/IRR, Tehran gold | BTC/USDT | BTC/USDT | SPY | none defined (note) | USD/IRR, gold (not itself) |
+
+\* TEDPIX values are not stored (only its trading-day calendar), so the TSE market beta is
+always in `missing` for now. Packs with < 100 daily bars list every skipped statistic.
+
+**Prompt size** (characters of system + user message, real Postgres data, before → after)
+
+| Instrument | Technical | Quantitative |
+|---|---|---|
+| Foolad (1702, TSE) | 5,090 → 6,107 | 5,113 → 9,920 |
+| BTC/USDT (102, KuCoin, 3 timeframes) | 9,919 → 10,537 | 5,184 → 8,727 |
+| ADA/USDT (28, KuCoin) | 4,678 → 5,344 | 5,198 → 9,263 |
+| EUR/USD (3083, Yahoo, no volume) | 4,768 → 5,985 | 5,126 → 9,209 |
+| AAPL (3078, Yahoo) | 4,852 → 5,495 | 4,821 → 8,674 |
+| USD/IRR (3092, TGJU) | 4,488 → 4,811 | 5,072 → 8,800 |
+
+The quant pack grows by ~75–95% (~1,000 tokens). Every pack built; no statement contains
+NaN/inf/None. Only one TSE stock (Foolad) is stored, so a second TSE name was not available.
+
+**Tests (executed 2026-10-18)**
+- `tests/test_quant_conditional.py` (20): hand-checked synthetic series for state features
+  (no look-ahead: truncated and future-modified series give identical past states), lock
+  streaks, thinning, backoff, forward returns (constant growth, matched-only), hit rates
+  (hand-built ATR = 2 bars: target, stop, timeout, short mirror, locked touch, locked entry,
+  incomplete window, both-hit = stop), EWMA recursion, GARCH horizon variance and recovery of
+  simulated parameters, Wilson, deflated Sharpe, trade bootstrap, lock stats, aligned beta.
+- `tests/test_quant_evidence.py` (6): SYNTHETIC TSE stock with locks and a bonus issue, IFB
+  stock with 80 bars (small-sample warnings), crypto spot and perpetual, US stock with SPY,
+  FX without volume, TGJU reference: packs build, numbers finite, size < 14,000 chars, and each
+  statistic appears or is explained in `missing`/`notes`.
+- Full backend suite: SQLite **232 passed, 5 skipped** (live-network tests); PostgreSQL
+  **232 passed, 5 skipped** (`TEST_DATABASE_URL`, Postgres 17). Frontend: `vitest` **32 passed**, `tsc -b` clean. `ruff` clean.
+- The live analyst run on Foolad was not executed in this session (it calls the free LLM and
+  writes reports into the user's database).
+
+**Limitations**
+- Similar-state matches are coarse buckets; overlapping and regime-dependent history means the
+  CIs are optimistic. Results describe the past, not the future.
+- Hit rates use daily bars (intraday order unknown, worse case assumed) and ATR, which locked
+  sessions understate. Close-to-close forward returns are not executable on locked days.
+- The deflated Sharpe with 3 trials uses a crude variance estimate.
+- Cross-asset daily correlations are understated by non-synchronous closes; TEDPIX is missing.
 
 ## Next step
 
