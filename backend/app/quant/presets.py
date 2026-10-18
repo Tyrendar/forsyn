@@ -55,3 +55,9 @@ def constraints_for(inst: Instrument) -> tuple[Constraints, list[str]]:
     if kind == "tgju":
         notes.append("Backtests on reference quotes overstate what could actually be executed.")
     return Constraints(allow_short=shortable, skip_locked=locked), notes
+
+
+def reference_only(inst: Instrument) -> bool:
+    """Prices are reference quotes, not executable trades (no fill/hit-rate statistics)."""
+    kind = registry.VENUES[inst.venue.code].kind if inst.venue.code in registry.VENUES else ""
+    return kind == "tgju"

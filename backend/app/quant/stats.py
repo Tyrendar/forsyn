@@ -168,3 +168,68 @@ def bootstrap_ci(
         return None
     a = (1 - level) / 2
     return float(np.quantile(vals, a)), float(np.quantile(vals, 1 - a))
+
+
+def wilson(k: int, n: int, z: float = 1.96) -> tuple[float, float] | None:
+    """Wilson score interval for a proportion k/n."""
+    if n <= 0:
+        return None
+    p = k / n
+    d = 1 + z**2 / n
+    mid = (p + z**2 / (2 * n)) / d
+    half = z * np.sqrt(p * (1 - p) / n + z**2 / (4 * n**2)) / d
+    return float(max(0.0, mid - half)), float(min(1.0, mid + half))
+
+
+EULER_GAMMA = 0.5772156649015329
+
+
+def deflated_sharpe(
+    sr: float, trial_srs: list[float], t: int, skew: float, kurtosis: float
+) -> dict | None:
+    """Bailey & Lopez de Prado (2014). `sr` and `trial_srs` are per-period (not annualized)
+    Sharpe ratios; `kurtosis` is the regular (non-excess) kurtosis of the selected returns.
+
+    psr = P(true SR > 0); dsr = P(true SR > SR0), where SR0 is the expected maximum Sharpe of
+    len(trial_srs) unskilled trials with the observed variance across trials."""
+    n = len(trial_srs)
+    if n < 2 or t < 3:
+        return None
+    var = float(np.var(trial_srs, ddof=1))
+    sr0 = np.sqrt(var) * (
+        (1 - EULER_GAMMA) * sps.norm.ppf(1 - 1 / n) + EULER_GAMMA * sps.norm.ppf(1 - 1 / (n * np.e))
+    )
+    den = np.sqrt(max(1e-12, 1 - skew * sr + (kurtosis - 1) / 4 * sr**2))
+
+    def p(bench: float) -> float:
+        return float(sps.norm.cdf((sr - bench) * np.sqrt(t - 1) / den))
+
+    return {"trials": n, "sr0": float(sr0), "psr": p(0.0), "dsr": p(float(sr0)), "t": t}
+
+
+def trade_bootstrap_total(
+    trade_returns, n_boot: int = 2000, seed: int = 0, level: float = 0.95
+) -> tuple[float, float] | None:
+    """Percentile CI of the compounded total return when the trades are resampled."""
+    x = np.asarray(trade_returns, dtype=float)
+    x = x[np.isfinite(x)]
+    if len(x) < 2:
+        return None
+    rng = np.random.default_rng(seed)
+    tot = np.prod(1 + rng.choice(x, size=(n_boot, len(x))), axis=1) - 1
+    a = (1 - level) / 2
+    return float(np.quantile(tot, a)), float(np.quantile(tot, 1 - a))
+
+
+def aligned_beta(a: pd.Series, b: pd.Series, step: int = 1, last: int = 500) -> dict:
+    """Beta/correlation of log returns of `a` on `b` over `step` sessions, after aligning the
+    two close series on common calendar dates (returns span the same dates for both).
+    `step` > 1 uses non-overlapping returns. Uses the last `last` aligned dates."""
+    j = pd.concat(
+        [a.groupby(a.index.date).last(), b.groupby(b.index.date).last()], axis=1, join="inner"
+    ).dropna()
+    j = j[(j > 0).all(axis=1)].iloc[-last:]
+    lr = np.log(j.iloc[::step]).diff().dropna()
+    be, rho, n = beta(lr.iloc[:, 0], lr.iloc[:, 1])
+    return {"beta": be, "corr": rho, "n": n, "dates": len(j),
+            "start": str(j.index[0]) if len(j) else None}  # fmt: skip

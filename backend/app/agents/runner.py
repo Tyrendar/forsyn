@@ -17,7 +17,7 @@ from app.agents.schemas import SCHEMAS, check_report
 from app.models import AnalystReport, Instrument, WorkflowRun
 from app.workflow.engine import Ctx, register
 
-PROMPT_VERSION = "agents-v6"
+PROMPT_VERSION = "agents-v7"
 CACHE_DAYS = 7
 
 COMMON_RULES = """Rules:
