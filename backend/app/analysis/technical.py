@@ -14,14 +14,18 @@ from app.analysis.config import TechnicalConfig, current
 from app.analysis.data_quality import assess
 from app.analysis.findings import Finding, ModuleResult, Point, iso
 from app.analysis.markets import rules_for
+from app.analysis.profile import profile_levels, profile_report
 from app.analysis.regime import regime
 from app.analysis.resample import resample
 from app.analysis.swings import structure
+from app.analysis.tradability import tradability
+from app.analysis.vwap import anchor_levels, vwap_report
 from app.analysis.zones import zones
 from app.marketdata import registry
 from app.marketdata.series import LoadedSeries, adjustment_mode, load_series
 from app.marketdata.types import Timeframe
 from app.models import AssetClass, Instrument, Venue
+from app.quant.presets import cost_preset
 
 # Benchmarks for relative strength, by venue (and asset classes it applies to).
 BENCHMARKS = {
@@ -113,6 +117,8 @@ FAMILIES = {
     "Ultimate, CCI, Fisher)",
     "momentum": "momentum/rate of change (MACD, PPO, TSI, TRIX, ROC, Awesome, DPO, RVI)",
     "volatility": "volatility estimators (ATR, realized, range-based, downside, gap)",
+    "volume_flow": "volume-weighted flow (OBV, A/D, CMF, Chaikin, MFI, Force, EoM, VPT, PVI/NVI, "
+    "volume oscillator, up-volume share)",
 }
 
 
@@ -186,13 +192,34 @@ def indicator_library(df: pd.DataFrame) -> list[dict]:
     rows.append({"name": "Jumps (last 20 bars)", "params": "4 x bipower sigma, 50",
                  "family": "volatility", "warmup": 52, "unit": "",
                  "value": float(jmp.iloc[-20:].sum()) if len(jmp) > 52 else None})  # fmt: skip
+
+    # Volume flow: NaN (n/a) wherever the source has no volume; cumulative lines report their
+    # 20-bar change, since their level depends on where the history starts.
+    def change20(x: pd.Series) -> pd.Series:
+        return x - x.shift(20)
+
+    add("OBV 20-bar change", "", "volume_flow", change20(ind.obv(c, v)), 21)
+    add("A/D 20-bar change", "", "volume_flow", change20(ind.ad_line(h, lo, c, v)), 21)
+    add("VPT 20-bar change", "", "volume_flow", change20(ind.vpt(c, v)), 22)
+    add("CMF", "20", "volume_flow", ind.cmf(h, lo, c, v), 20)
+    add("Chaikin oscillator", "3,10", "volume_flow", ind.chaikin_osc(h, lo, c, v), 10)
+    add("MFI", "14", "volume_flow", ind.mfi(h, lo, c, v), 15)
+    add("Force index", "13", "volume_flow", ind.force_index(c, v), 14)
+    add("Ease of movement", "14", "volume_flow", ind.ease_of_movement(h, lo, v), 15)
+    add("NVI 20-bar change", "", "volume_flow",
+        ind.slope_pct(ind.volume_index(c, v, True), 20), 21, "%")  # fmt: skip
+    add("PVI 20-bar change", "", "volume_flow",
+        ind.slope_pct(ind.volume_index(c, v, False), 20), 21, "%")  # fmt: skip
+    add("Volume oscillator", "5,10", "volume_flow", ind.volume_osc(v), 10, "%")
+    add("Up-volume share", "20", "volume_flow", 100 * ind.up_volume_share(c, v), 21, "%")
     return rows
 
 
 def technical_report(
     session: Session, ls: LoadedSeries, window: int = 500, now: datetime | None = None,
-    cfg: TechnicalConfig | None = None,
+    cfg: TechnicalConfig | None = None, notional: float | None = None,
 ) -> dict:  # fmt: skip
+    """`notional`: optional position value (quote currency) to check against traded value."""
     now = now or datetime.now(UTC)
     cfg = cfg or current()
     df = ls.frame()
@@ -213,7 +240,8 @@ def technical_report(
         return {**base, "indicators": [], "trend": None, "momentum": None, "volatility": None,
                 "volume": None, "levels": [], "breakouts": [], "relative_strength": None,
                 "liquidity": None, "overlays": {}, "modules": [], "indicator_library": [],
-                "structure": None, "zones": [], "regime": None}  # fmt: skip
+                "structure": None, "zones": [], "regime": None, "vwap": None,
+                "volume_profile": None, "tradability": None}  # fmt: skip
 
     h, lo, c, v = df["high"], df["low"], df["close"], df["volume"]
     s20, s50, s200 = ind.sma(c, 20), ind.sma(c, 50), ind.sma(c, 200)
@@ -309,12 +337,36 @@ def technical_report(
     }
 
     struct = structure(df, cfg.pivot_k, cfg.equal_tol_atr * atr_last, tf.value, dq.state)
+    raw_swings, raw_breaks = struct.pop("raw"), struct.pop("raw_breaks")
     reg = regime(df, cfg, rules, dq.state, tf.value)
+    vw = vwap_report(df, raw_close, tf.value, rules, cfg, raw_swings, raw_breaks, atr_last,
+                     dq.state)  # fmt: skip
+    vp = profile_report(df, tf.value, rules, cfg)
+    window_250 = df.index[max(0, len(df) - 250)]
+    costs, cost_note = cost_preset(inst)
+    trad = tradability(
+        df, raw_close, rules, cfg, inst.quote_currency, dq.state,
+        sum(g[1] for g in ls.gaps if g[0] >= window_250),
+        {"fee_bps": costs.fee_bps, "spread_bps": costs.spread_bps,
+         "slippage_bps": costs.slippage_bps, "note": f"ASSUMPTIONS, not quotes: {cost_note}"},
+        notional,
+    )  # fmt: skip
+
+    def module(name: str, block: dict) -> ModuleResult:
+        ok = block.get("availability") == "available"
+        return ModuleResult(name, "available" if ok else "unavailable", block.get("reason"),
+                            block.pop("findings", []))  # fmt: skip
+
     modules = [
         ModuleResult("breakout", "available", None, breakout_findings(df, tf.value, cfg, dq.state)),
         ModuleResult("structure", "available", None, struct.pop("findings")),
         ModuleResult("regime", "available", None, reg.pop("findings")),
-    ]
+        module("vwap", vw),
+        module("volume_profile", vp),
+        ModuleResult("order_flow", "unavailable", "no trade or order-book data from current "
+                     "sources (OHLCV only): spread, depth, imbalance, microprice, trade "
+                     "classification, cumulative delta and price impact are not computed"),
+    ]  # fmt: skip
 
     def dump(obj) -> dict:
         d = asdict(obj)
@@ -348,8 +400,13 @@ def technical_report(
         "modules": [m.to_dict() for m in modules],
         "indicator_library": indicator_library(df),
         "structure": struct,
-        "zones": zones(df, atr_last, cfg, tf.value, rules, now),
+        "zones": zones(
+            df, atr_last, cfg, tf.value, rules, now, anchor_levels(vw) + profile_levels(vp)
+        ),
         "regime": reg,
+        "vwap": vw,
+        "volume_profile": vp,
+        "tradability": trad,
         "relative_strength": rs,
         "liquidity": liquidity,
         "overlays": overlays,

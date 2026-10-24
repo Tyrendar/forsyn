@@ -359,6 +359,43 @@ describe("Technical analysis panel", () => {
     expect(screen.getByText("n/a (needs 26 bars or data)")).toBeInTheDocument();
   });
 
+  it("shows VWAP, the estimated profile and tradability, including unavailable parts", async () => {
+    const t: Technical = {
+      ...technical,
+      vwap: {
+        availability: "available", price_basis: "typical price (approximation)",
+        lines: [{ anchor: "week to date", available: true, vwap: 1.75, position: "above",
+                  events: [{ ts: "2026-10-15T00:00:00+00:00", event: "reclaim" }] }],
+      },
+      volume_profile: {
+        availability: "available", coarse: true, acceptance_vs_prior: "inside value",
+        profiles: [{ profile: "prior week", poc: 1.7, val: 1.6, vah: 1.8, developing: false, bars: 7 },
+                   { profile: "week to date", poc: 1.79, val: 1.7, vah: 1.85, developing: true, bars: 3 }],
+      },
+      tradability: {
+        currency: "USDT", tradable: null, blocking_reasons: [], capacity_per_bar: null,
+        gaps: { share_ge_threshold: 0.1, threshold_atr: 0.5, max_atr: 1.2 }, unavailable: { spread: "x" },
+      },
+    };
+    mockFetch((url) => {
+      if (url.startsWith("/api/health")) return [200, healthy];
+      if (url.endsWith("/capabilities")) return [200, cryptoCaps];
+      if (url.includes("/analysis/technical")) return [200, t];
+      if (url.includes("/analysis/mtf")) return [200, mtf];
+      if (url.includes("/bars")) return [200, series()];
+      if (url.startsWith("/api/instruments/7")) return [200, inst];
+      return [404, { detail: "Not found" }];
+    });
+    renderWithProviders(<App />, "/instruments/7");
+    expect(await screen.findByText("VWAP (typical price (approximation))")).toBeInTheDocument();
+    expect(screen.getByText("week to date: 1.75 (above) · reclaim")).toBeInTheDocument();
+    expect(screen.getByText("Volume profile (estimated from bars)")).toBeInTheDocument();
+    expect(screen.getByText("prior week: POC 1.7 · VA 1.6–1.8")).toBeInTheDocument();
+    expect(screen.queryByText(/week to date: POC/)).not.toBeInTheDocument(); // developing hidden
+    expect(screen.getByText("not assessable")).toBeInTheDocument();
+    expect(screen.getByText(/gaps ≥0.5 ATR on 10% of bars · spread\/depth unavailable/)).toBeInTheDocument();
+  });
+
   it("contains a malformed analysis response instead of crashing the page", async () => {
     mockFetch((url) => {
       if (url.startsWith("/api/health")) return [200, healthy];

@@ -322,7 +322,8 @@ def test_report_quality_methodology_and_findings_across_markets(session, markets
         if key == "tse":
             assert "adjusted_not_executable" in issue and "locked_sessions" in issue
         for m in r["modules"]:
-            assert m["availability"] == "available"
+            if m["availability"] != "available":  # unavailable modules must say why
+                assert m["reason"] and not m["findings"], m
             for f in m["findings"]:
                 assert f["timeframe"] == "1d" and f["data_quality"] == dq["state"]
                 if f["kind"] != "rule":  # regime labels are interpretations (checked in TA-2)

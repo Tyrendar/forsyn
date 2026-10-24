@@ -175,6 +175,8 @@ def structure(df: pd.DataFrame, k: int, tol: float, timeframe: str, quality: str
         "provisional": [dump(w) for w in prov],
         "breaks": [dump(e) for e in evs[-5:]],
         "findings": findings,
+        "raw": raw,  # Swing objects for other modules (popped before serialization)
+        "raw_breaks": evs,
         "rule": f"swing = extreme of {2 * k + 1} bars, confirmed {k} bars later; provisional "
         "swings are never used for breaks",
     }

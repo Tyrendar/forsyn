@@ -177,6 +177,28 @@ probabilities.
 **MTF.** The `/analysis/mtf` endpoint returns this per timeframe, plus the dominant direction,
 countertrend timeframes and structure conflicts.
 
+**Volume.**
+- Volume flow (one family): OBV, A/D, CMF, Chaikin, MFI, Force, EoM, VPT, PVI/NVI, volume
+  oscillator, up-volume share. Missing volume is never treated as zero.
+- VWAP (week/month to date, session, anchored at the last confirmed swings and structure
+  break), with volume-weighted ±1/2 sd bands and close-based reclaim/loss/rejection. For TSE it
+  uses the exchange-reported traded value / volume; elsewhere it uses the typical price, which
+  is labelled as an approximation.
+- A volume profile (POC, value area, HVN/LVN, acceptance), **estimated** by spreading each
+  bar's volume over its range; it is not exchange volume-at-price.
+- Anchored VWAPs and profile levels also feed the S/R zones as one "volume-based" family.
+
+**Tradability.** Measured from the bars:
+- traded value and its trend; Amihud illiquidity;
+- capacity at 10% participation;
+- gap frequency; price-limit locks; missing sessions.
+
+`?notional=` on `/analysis/technical` checks a position size against traded value.
+
+Spread, depth, market impact and all **order-flow** analysis are reported as **unavailable**:
+no current source provides quotes, an order book or trades. FX and TGJU have no volume, so
+their VWAP, profile and volume flow are unavailable too.
+
 Thresholds (pivots, levels, breakouts, ADX/RSI labels, quality checks) can be overridden with
 `FORSYN_TECHNICAL_CONFIG`. Every report carries a calculation version and a config hash.
 

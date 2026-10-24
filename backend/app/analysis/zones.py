@@ -5,10 +5,14 @@ Sources (families; levels of one family are correlated, so confluence counts FAM
 - prior period: previous completed week and month (daily charts) or day (intraday) high, low,
   and classic floor pivots (P, R1, S1, R2, S2) from that period;
 - extremes: highest high / lowest low of the last 365 days and of the stored history;
-- moving average: SMA50 and SMA200 (dynamic: they move every bar).
+- moving average: SMA50 and SMA200 (dynamic: they move every bar);
+- volume-based: anchored VWAPs and estimated volume-profile POC/VAH/VAL (passed in by the
+  caller; dynamic or estimated, and one family because both derive from the same volume).
 
-Candidate prices within `level_tol_atr` x ATR are merged; the zone spans the merged prices
-padded by `zone_pad_atr` x ATR. Over the last `level_lookback` bars each zone records:
+Candidate prices within `level_tol_atr` x ATR of a zone's first price are merged, as are
+candidates whose padded ranges overlap, up to 2 x `level_tol_atr` x ATR wide; the zone spans the
+merged prices padded by `zone_pad_atr` x ATR, trimmed so zones never overlap. Over the last
+`level_lookback` bars each zone records:
 - touches: runs of consecutive bars whose range overlaps the zone;
 - reaction: after a touch approached from one side, the furthest move away within
   `reaction_bars`, in ATR (only touches with that many later bars count); negative = price
@@ -34,7 +38,8 @@ from app.analysis.resample import resample
 from app.analysis.structure import pivots
 
 FAMILY = {"swing": "swing structure", "period": "prior period", "pivot": "prior period",
-          "extreme": "extremes", "ma": "moving average"}  # fmt: skip
+          "extreme": "extremes", "ma": "moving average",
+          "volume": "volume-based (anchored VWAP, estimated profile)"}  # fmt: skip
 
 
 def _floor_pivots(h: float, lo: float, c: float, label: str) -> list[tuple[float, str, str]]:
@@ -149,25 +154,30 @@ def zone_history(df: pd.DataFrame, lo: float, hi: float, atr_v: float,
 
 
 def zones(df: pd.DataFrame, atr_v: float, cfg: TechnicalConfig, timeframe: str,
-          rules: MarketRules, now: datetime) -> list[dict]:  # fmt: skip
-    """Nearest zones on each side of the last close (up to `max_levels` per side)."""
+          rules: MarketRules, now: datetime, extra: list | None = None) -> list[dict]:  # fmt: skip
+    """Nearest zones on each side of the last close (up to `max_levels` per side). `extra`:
+    more (price, family, label) candidates, e.g. anchored VWAPs and profile levels."""
     if len(df) < 2 * cfg.pivot_k + 1 or not np.isfinite(atr_v) or atr_v <= 0:
         return []
-    cands = sorted(candidates(df, cfg, timeframe, rules, now))
+    cands = sorted(candidates(df, cfg, timeframe, rules, now) + list(extra or []))
     pad = cfg.zone_pad_atr * atr_v
     clusters: list[list[tuple[float, str, str]]] = []
     for cand in cands:
         if clusters and cand[0] - clusters[-1][0][0] <= cfg.level_tol_atr * atr_v:
             clusters[-1].append(cand)
-        elif clusters and cand[0] - pad <= clusters[-1][-1][0] + pad:  # padded zones overlap
-            clusters[-1].append(cand)
+        elif (clusters and cand[0] - pad <= clusters[-1][-1][0] + pad
+              and cand[0] - clusters[-1][0][0] <= 2 * cfg.level_tol_atr * atr_v):  # fmt: skip
+            clusters[-1].append(cand)  # padded zones would overlap; merge up to a width cap
         else:
             clusters.append([cand])
     last = float(df["close"].iloc[-1])
     out = []
+    prev_hi = -np.inf
     for cl in clusters:
         prices = [p for p, _, _ in cl]
         lo, hi = min(prices) - cfg.zone_pad_atr * atr_v, max(prices) + cfg.zone_pad_atr * atr_v
+        lo = max(lo, prev_hi + 1e-6 * atr_v)  # keep zones disjoint after the width cap
+        prev_hi = hi
         side = "support" if hi < last else "resistance" if lo > last else "inside"
         fams = sorted({FAMILY[f] for _, f, _ in cl})
         mid = (lo + hi) / 2
@@ -175,7 +185,7 @@ def zones(df: pd.DataFrame, atr_v: float, cfg: TechnicalConfig, timeframe: str,
             "low": lo, "high": hi, "mid": mid, "side": side,
             "distance_atr": (mid - last) / atr_v, "distance_pct": (mid / last - 1) * 100,
             "sources": [s for _, _, s in cl], "families": fams, "independent_families": len(fams),
-            "dynamic": any(f == "ma" for _, f, _ in cl),
+            "dynamic": any(f in ("ma", "volume") for _, f, _ in cl),
             "invalidation": (f"a close below {lo:.6g}" if side == "support" else
                              f"a close above {hi:.6g}" if side == "resistance" else
                              "price is inside the zone"),

@@ -1390,6 +1390,94 @@ unavailable.
 - order flow returned as UNAVAILABLE;
 - hand-checked and `ta` cross-checks, and no-look-ahead tests.
 
+### TA-3: Volume and tradability (2026-10-24)
+
+**Built**
+- Volume flow in `indicators.py`: CLV, A/D, CMF, Chaikin oscillator, MFI, Force, Arms EoM, VPT,
+  NVI/PVI, volume oscillator, up-volume share.
+  - Cumulative lines become NaN from the first missing volume onward.
+  - The library reports their 20-bar change, since the level depends on where history starts.
+- `vwap.py`: anchored VWAP with volume-weighted ±1/2 sd bands.
+  - Anchors: last confirmed swing high/low (with `known_from` = confirmation bar), last
+    structure break, week/month to date (daily) or session (intraday). Anchors on the same bar
+    are merged.
+  - Slope, position in ATR, and close-only reclaim/loss/rejection events (rule findings).
+  - Bar price: TSETMC traded value / volume when plausible (rescaled on adjusted series),
+    otherwise the typical price; the basis is stated.
+- `profile.py`: volume profile **estimated** by uniform allocation over each bar's range.
+  - POC, value area (70%, adjacent-bin expansion), HVN/LVN (plateau-safe).
+  - Fixed-range, prior and to-date week/month (daily) or session (intraday) profiles.
+  - Acceptance or rejection vs the prior period's value area.
+- `tradability.py`:
+  - traded value (never back-adjusted), its 20-vs-60 trend, zero-volume share, Amihud;
+  - capacity at configurable participation, and `notional` feasibility (API `?notional=`);
+  - gap share and size in ATR, price-limit locks, missing sessions;
+  - a `tradable` rule summary: true / false with reasons / null when not assessable;
+  - spread, depth, impact and turnover-vs-market-cap explicitly unavailable.
+- `order_flow` module: always `unavailable`, with the reason.
+- Zones gain a "volume-based" family (anchored VWAPs + estimated POC/VAH/VAL). Zone clustering
+  now caps merged width at 2 × tolerance and keeps zones disjoint.
+- Evidence (primary timeframe): volume flow, VWAP, estimated profile and tradability items, plus
+  "Order flow: UNAVAILABLE" in missing evidence. UI: VWAP, profile and tradability boxes.
+- `CALC_VERSION` is now `ta-3.0`.
+
+**Real data (dev DB)**
+- Foolad: VWAP from TSETMC traded value; "accepted above value (2+ closes above VAH)" vs the
+  prior week; tradability "NOT tradable now (locked up at the price limit)"; 48% of sessions
+  gap ≥ 0.5 ATR.
+- BTC: typical-price VWAP. The swing-low and CHOCH anchors fell on the same bar and are merged.
+  No gaps (24/7).
+- EUR/USD: VWAP, profile and volume flow unavailable; tradability "not assessable".
+- Fixed after seeing real output:
+  - HVN plateaus listed as several adjacent nodes;
+  - duplicate same-bar VWAP lines;
+  - zone chaining into one 2,300-wide BTC zone;
+  - FX shown as "tradable" with no volume.
+
+**Tests (executed 2026-10-24)**
+- Backend: 306 passed, 5 skipped, on both SQLite and PostgreSQL (sequential runs).
+- New in `tests/test_ta_volume.py` (15 tests):
+  - volume flow by hand: CLV including no-range bars, A/D, CMF, VPT, NVI/PVI, up-volume share,
+    MFI;
+  - missing volume never becomes zero;
+  - 7 cross-checks against `ta`;
+  - no look-ahead for 8 volume series;
+  - anchored VWAP and sd by hand, and the missing-volume cut-off;
+  - exchange-value bar price with fallback and adjustment rescaling;
+  - VWAP events;
+  - anchors with `known_from`;
+  - profile histogram, POC and value area by hand; plateau-safe HVN; acceptance rules; profile
+    periods;
+  - tradability measures and every blocking rule (zero volume, reference quotes, locks, FX
+    not assessable);
+  - gap statistics;
+  - volume modules, zones and evidence across 10 synthetic markets;
+  - the API `notional` parameter, including rejection of negative values.
+- Frontend: 37 passed (1 new); `tsc` clean; ruff clean.
+- Checked in the browser on Foolad (VWAP, profile and tradability boxes).
+- Timing on an idle machine:
+
+  | | Bars | Report | Evidence pack (all timeframes) |
+  |---|---|---|---|
+  | Foolad | 4,249 | 0.8-1.3 s | 0.9 s |
+  | BTC | 1,000 | 0.3-0.5 s | 1.4 s |
+
+**Limitations**
+- Profiles from daily bars are coarse; intraday VWAP is bar-based, not trade-based.
+- Liquidity capacity uses traded value only. With no order book, slippage and impact remain
+  the stated cost assumptions.
+- Breadth and market-cap turnover are unavailable (approved default: no full-universe sync).
+
+**Next: TA-4, patterns and price behaviour.** Acceptance criteria:
+- candlestick patterns with configurable geometry, context and confirmation/invalidation;
+- chart patterns (H&S, double/triple tops/bottoms, triangles, wedges, flags, rectangles,
+  cup & handle, broadening, harmonic/ABCD/Wolfe where feasible), each with explicit geometry,
+  tolerance, swing requirements, breakout confirmation, target method, invalidation and
+  provisional/confirmed status, keeping alternative candidates;
+- gaps (type hypotheses, fill/hold), Fibonacci retracements/extensions with documented anchors;
+- divergence on explicit pivot pairs with confirmation times and duplicate suppression;
+- no-look-ahead tests for every detector.
+
 ## Next step
 
 All 12 milestones are complete. Possible follow-ups:

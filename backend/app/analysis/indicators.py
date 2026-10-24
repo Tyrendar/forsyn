@@ -506,3 +506,100 @@ def jumps(close: pd.Series, n: int = 50, k: float = 4.0) -> pd.Series:
 def autocorr(x: pd.Series, n: int = 100, lag: int = 1) -> pd.Series:
     """Rolling lag-`lag` autocorrelation over the last n values."""
     return x.rolling(n, min_periods=n).corr(x.shift(lag))
+
+
+# ---------- volume flow (TA-3); volume is never treated as 0 when missing ----------
+
+
+def _cumulative(x: pd.Series, volume: pd.Series) -> pd.Series:
+    """Cumulative sum that becomes NaN from the first missing volume onward."""
+    out = x.fillna(0).cumsum()
+    if volume.isna().any():
+        out.iloc[int(volume.isna().to_numpy().argmax()) :] = np.nan
+    return out
+
+
+def clv(high: pd.Series, low: pd.Series, close: pd.Series) -> pd.Series:
+    """Close location value in [-1, 1]; 0 for a bar without range."""
+    rng = high - low
+    return (((close - low) - (high - close)) / rng.where(rng > 0)).fillna(0.0)
+
+
+def ad_line(high, low, close, volume) -> pd.Series:
+    """Accumulation/distribution line: cumulative CLV x volume."""
+    return _cumulative(clv(high, low, close) * volume, volume)
+
+
+def cmf(high, low, close, volume, n: int = 20) -> pd.Series:
+    """Chaikin money flow: sum(CLV x volume) / sum(volume) over n bars."""
+    mfv = (clv(high, low, close) * volume).rolling(n, min_periods=n).sum()
+    v = volume.rolling(n, min_periods=n).sum()
+    return mfv / v.where(v > 0)
+
+
+def chaikin_osc(high, low, close, volume, fast: int = 3, slow: int = 10) -> pd.Series:
+    a = ad_line(high, low, close, volume)
+    return ema(a, fast) - ema(a, slow)
+
+
+def mfi(high, low, close, volume, n: int = 14) -> pd.Series:
+    """Money flow index: RSI-like ratio of positive to negative raw money flow (typical price x
+    volume, signed by the typical-price change; unchanged bars count as neither)."""
+    tp = (high + low + close) / 3
+    raw = tp * volume
+    d = tp.diff()
+    pos = raw.where(d > 0, 0.0).where(volume.notna()).rolling(n, min_periods=n).sum()
+    neg = raw.where(d < 0, 0.0).where(volume.notna()).rolling(n, min_periods=n).sum()
+    with np.errstate(divide="ignore", invalid="ignore"):
+        out = 100 - 100 / (1 + pos / neg)
+    out = out.where(neg != 0, 100.0).where(~((pos == 0) & (neg == 0)), 50.0)
+    return out.where(pos.notna() & neg.notna())
+
+
+def force_index(close: pd.Series, volume: pd.Series, n: int = 13) -> pd.Series:
+    return ema(close.diff() * volume, n)
+
+
+def ease_of_movement(high, low, volume, n: int = 14, scale: float = 1e8) -> pd.Series:
+    """Arms' ease of movement, SMA(n) of midpoint move x range / volume (x scale)."""
+    mid_move = (high.diff() + low.diff()) / 2
+    emv = mid_move * (high - low) / volume.where(volume > 0) * scale
+    return sma(emv, n)
+
+
+def vpt(close: pd.Series, volume: pd.Series) -> pd.Series:
+    """Volume price trend: cumulative volume x percent change."""
+    return _cumulative(close.pct_change() * volume, volume)
+
+
+def volume_index(close: pd.Series, volume: pd.Series, negative: bool) -> pd.Series:
+    """NVI (negative=True) / PVI: start at 1000, move with price only on bars where volume fell
+    (NVI) or rose (PVI) versus the previous bar."""
+    pc = close.pct_change().to_numpy()
+    v = volume.to_numpy(dtype="float64")
+    out = np.full(len(v), np.nan)
+    if len(v) == 0 or np.isnan(v[0]):
+        return pd.Series(out, index=close.index)
+    out[0] = 1000.0
+    for i in range(1, len(v)):
+        if np.isnan(v[i]):
+            break  # unknown from here on
+        moved = v[i] < v[i - 1] if negative else v[i] > v[i - 1]
+        out[i] = out[i - 1] * (1 + pc[i]) if moved else out[i - 1]
+    return pd.Series(out, index=close.index)
+
+
+def volume_osc(volume: pd.Series, fast: int = 5, slow: int = 10) -> pd.Series:
+    """Percent difference between fast and slow EMAs of volume."""
+    s = ema(volume, slow)
+    return 100 * (ema(volume, fast) - s) / s.where(s > 0)
+
+
+def up_volume_share(close: pd.Series, volume: pd.Series, n: int = 20) -> pd.Series:
+    """Share of volume on up-close bars among up- and down-close bars over n bars (0.5 = even);
+    a price-volume confirmation measure."""
+    d = close.diff()
+    up = volume.where(d > 0, 0.0).where(volume.notna()).rolling(n, min_periods=n).sum()
+    dn = volume.where(d < 0, 0.0).where(volume.notna()).rolling(n, min_periods=n).sum()
+    tot = up + dn
+    return up / tot.where(tot > 0)

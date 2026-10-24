@@ -18,11 +18,15 @@ def technical(
     session: SessionDep,
     adjusted: bool = Query(True, description="Use corporate-action adjusted prices if available"),
     window: int = Query(500, ge=50, le=5000, description="Bars returned for chart overlays"),
+    notional: float | None = Query(
+        None, gt=0, description="Position value (quote currency) to check against traded value"
+    ),
 ) -> dict:
     """Deterministic indicators, structure and data-quality warnings, computed over the full
     stored history (so warm-up never affects the latest values)."""
     inst = _instrument(session, instrument_id)
-    return technical_report(session, load_series(session, inst, timeframe, adjusted), window)
+    ls = load_series(session, inst, timeframe, adjusted)
+    return technical_report(session, ls, window, notional=notional)
 
 
 @router.get("/instruments/{instrument_id}/analysis/mtf", response_model=dict[str, Any])

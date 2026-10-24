@@ -415,6 +415,83 @@ def _structure_items(pack: EvidencePack, r: dict, tf: str, src: str, at, brief: 
     )
 
 
+def _volume_items(pack: EvidencePack, r: dict, tf: str, src: str, at) -> None:
+    """Volume flow, VWAP, estimated volume profile and tradability (primary timeframe)."""
+    lib = {x["name"]: x["value"] for x in r["indicator_library"]}
+    if lib.get("CMF") is not None:
+        flow = ", ".join(
+            f"{n} {_f(lib.get(n), 3)}"
+            for n in ("CMF", "MFI", "Up-volume share", "Volume oscillator", "OBV 20-bar change")
+        )
+        pack.add("T", f"[{tf}] volume flow (one correlated family): {flow}", src, at)
+    vw = r["vwap"]
+    if vw["availability"] == "available":
+        parts = []
+        for ln in vw["lines"]:
+            if not ln["available"]:
+                continue
+            ev = "; ".join(f"{e['event']} {e['ts'][:10]}" for e in ln["events"])
+            known = f", known from {ln['known_from'][:10]}" if ln["known_from"] else ""
+            parts.append(
+                f"{ln['anchor']} VWAP {_f(ln['vwap'], 6)} ({ln['position']}, "
+                f"{_f(ln['close_vs_vwap_atr'], 2)} ATR; +-1sd {_f(ln['bands']['-1sd'], 6)}-"
+                f"{_f(ln['bands']['+1sd'], 6)}{known})" + (f" events: {ev}" if ev else "")
+            )
+        pack.add("T", f"[{tf}] VWAP ({vw['price_basis']}): " + "; ".join(parts), src, at)
+    else:
+        pack.missing.append(f"{tf}: VWAP unavailable ({vw.get('reason')})")
+    vp = r["volume_profile"]
+    if vp["availability"] == "available":
+        prof = "; ".join(
+            f"{p['profile']}: POC {_f(p['poc'], 6)}, value area {_f(p['val'], 6)}-{_f(p['vah'], 6)}"
+            for p in vp["profiles"]
+            if not p["developing"]
+        )
+        pack.add(
+            "T",
+            f"[{tf}] volume profile, ESTIMATED from bars (not exchange volume-at-price"
+            + (", coarse on daily bars" if vp["coarse"] else "")
+            + f"): {prof}; vs prior period: {vp['acceptance_vs_prior'] or 'n/a'}",
+            src,
+            at,
+        )
+    t = r["tradability"]
+    ccy = t["currency"]
+    parts = []
+    if t.get("avg_traded_value_20") is not None:
+        parts.append(
+            f"avg traded value (20) {_f(t['avg_traded_value_20'], 4)} {ccy}, median (60) "
+            f"{_f(t['median_traded_value_60'], 4)}, trend x{_f(t['traded_value_trend'], 3)}; "
+            f"capacity at {t['participation']:.0%} participation "
+            f"{_f(t['capacity_per_bar'], 4)} {ccy} per bar"
+        )
+    g = t["gaps"]
+    if g["share_ge_threshold"] is not None:
+        parts.append(
+            f"gaps >= {g['threshold_atr']} ATR on {_pct(g['share_ge_threshold'])} of the last "
+            f"{g['bars']} bars (largest {_f(g['max_atr'], 3)} ATR)"
+        )
+    if t.get("price_limits"):
+        parts.append(f"price limit: {t['price_limits']['current']}")
+    if t["missing_sessions_recent"]:
+        parts.append(f"{t['missing_sessions_recent']} missing sessions in the last 250")
+    verdict = {True: "no blocking condition", False: "NOT tradable now", None: "not assessable"}
+    reasons = f" ({'; '.join(t['blocking_reasons'])})" if t["blocking_reasons"] else ""
+    pack.add(
+        "T",
+        f"[{tf}] tradability: {verdict[t['tradable']]}{reasons}; "
+        + "; ".join(parts)
+        + "; spread, depth and market impact unavailable (no quotes or order book); costs are "
+        "assumptions",
+        src,
+        at,
+    )
+    pack.missing.append(
+        "Order flow (spread, depth, imbalance, trade classification, cumulative delta): "
+        "UNAVAILABLE, no trade or order-book data."
+    )
+
+
 def technical_pack(session: Session, inst: Instrument) -> EvidencePack:
     pack = EvidencePack("technical", instrument_info(inst), datetime.now(UTC).isoformat())
     tfs = _timeframes(session, inst)
@@ -474,6 +551,8 @@ def technical_pack(session: Session, inst: Instrument) -> EvidencePack:
             at,
         )
         _structure_items(pack, r, tf.value, src, at, brief=tf != tfs[0])
+        if tf == tfs[0]:
+            _volume_items(pack, r, tf.value, src, at)
         atr, close = r["volatility"]["atr14"], r["last_close"]
         if atr and close:
             refs = ", ".join(

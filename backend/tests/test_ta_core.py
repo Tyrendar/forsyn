@@ -11,7 +11,7 @@ import ta
 
 from app.agents.evidence import technical_pack
 from app.analysis import indicators as ind
-from app.analysis.config import TechnicalConfig
+from app.analysis.config import CALC_VERSION, TechnicalConfig
 from app.analysis.regime import regime, trend_labels
 from app.analysis.swings import alternate, breaks, confirmed_swings, provisional_swings, structure
 from app.analysis.technical import FAMILIES, alignment, technical_report
@@ -374,7 +374,7 @@ def test_report_has_library_structure_zones_and_regime_across_markets(session, m
         assert r["zones"], key
         sides = [z["side"] for z in r["zones"]]
         assert sides == sorted(sides, key=["support", "inside", "resistance"].index), key
-        assert r["methodology"]["calc_version"] == "ta-2.0"
+        assert r["methodology"]["calc_version"] == CALC_VERSION
         texts = [e.statement for e in technical_pack(session, inst).items]
         assert any("regime (rule labels" in t for t in texts), key
         assert any("structure (confirmed swings" in t for t in texts), key

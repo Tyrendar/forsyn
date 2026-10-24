@@ -232,6 +232,45 @@ export interface RegimeOut {
   note: string;
 }
 
+export interface VwapLine {
+  anchor: string;
+  available: boolean;
+  reason?: string;
+  vwap?: number;
+  position?: "above" | "below" | "at";
+  close_vs_vwap_atr?: number | null;
+  known_from?: string | null;
+  bands?: Record<string, number>;
+  events?: { ts: string; event: string }[];
+}
+
+export interface VwapOut {
+  availability: "available" | "unavailable";
+  reason?: string;
+  price_basis?: string;
+  lines?: VwapLine[];
+}
+
+export interface ProfileOut {
+  availability: "available" | "unavailable";
+  reason?: string;
+  method?: string;
+  coarse?: boolean;
+  acceptance_vs_prior?: string | null;
+  profiles?: { profile: string; poc: number; val: number; vah: number; developing: boolean; bars: number }[];
+}
+
+export interface TradabilityOut {
+  currency: string;
+  tradable: boolean | null;
+  blocking_reasons: string[];
+  avg_traded_value_20?: number | null;
+  capacity_per_bar?: number | null;
+  participation?: number;
+  gaps: { share_ge_threshold: number | null; threshold_atr: number; max_atr: number | null };
+  unavailable: Record<string, string>;
+}
+
 export interface LibraryRow {
   name: string;
   params: string;
@@ -248,6 +287,9 @@ export interface Technical {
   zones?: Zone[];
   regime?: RegimeOut | null;
   indicator_library?: LibraryRow[];
+  vwap?: VwapOut | null;
+  volume_profile?: ProfileOut | null;
+  tradability?: TradabilityOut | null;
   methodology?: { calc_version: string; config_hash: string };
   timeframe: Timeframe;
   adjusted: boolean;

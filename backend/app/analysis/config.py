@@ -13,7 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.config import get_settings
 
-CALC_VERSION = "ta-2.0"  # bump when a calculation or rule changes meaning
+CALC_VERSION = "ta-3.0"  # bump when a calculation or rule changes meaning
 
 
 class TechnicalConfig(BaseModel):
@@ -57,6 +57,15 @@ class TechnicalConfig(BaseModel):
     transition_bars: int = Field(20, ge=2, le=500, description="look-back for regime changes")
     illiquid_zero_share: float = Field(0.2, ge=0, le=1, description="zero-volume bar share")
     illiquid_lock_share: float = Field(0.3, ge=0, le=1, description="locked-session share")
+    # Volume, VWAP, profile, tradability
+    vwap_slope_bars: int = Field(5, ge=1, le=200)
+    reclaim_bars: int = Field(3, ge=1, le=50, description="recent bars scanned for VWAP events")
+    vp_bins: int = Field(50, ge=10, le=500, description="volume-profile price bins")
+    value_area: float = Field(0.7, gt=0.3, lt=1, description="value-area volume share")
+    hvn_x: float = Field(1.5, gt=1, le=10, description="high-volume node vs median bin")
+    lvn_x: float = Field(0.5, gt=0, lt=1, description="low-volume node vs median bin")
+    participation: float = Field(0.1, gt=0, le=1, description="share of traded value per bar")
+    gap_atr: float = Field(0.5, gt=0, le=10, description="gap size counted, in ATR")
 
     @model_validator(mode="after")
     def _ordered(self) -> "TechnicalConfig":

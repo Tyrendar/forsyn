@@ -6,6 +6,9 @@ import type {
   StateOut,
   StructureOut,
   Technical,
+  TradabilityOut,
+  ProfileOut,
+  VwapOut,
   Zone,
 } from "@/lib/api";
 import { fmtNum } from "@/lib/format";
@@ -133,6 +136,77 @@ function ZoneList({ zones, px }: { zones: Zone[]; px: (v: number) => string }) {
   );
 }
 
+function VwapBox({ v, px }: { v: VwapOut; px: (x: number) => string }) {
+  return (
+    <div>
+      <div className="text-xs text-muted-foreground">
+        VWAP {v.price_basis ? `(${v.price_basis})` : ""}
+      </div>
+      {v.availability !== "available" ? (
+        <div className="text-xs text-muted-foreground">unavailable: {v.reason}</div>
+      ) : (
+        <ul className="num text-xs">
+          {(v.lines ?? [])
+            .filter((l) => l.available)
+            .map((l) => (
+              <li key={l.anchor} className={l.position === "above" ? "text-ok" : "text-bad"}>
+                {l.anchor}: {px(l.vwap ?? NaN)} ({l.position})
+                {l.events?.length ? ` · ${l.events.at(-1)?.event}` : ""}
+              </li>
+            ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+function ProfileBox({ p, px }: { p: ProfileOut; px: (x: number) => string }) {
+  return (
+    <div>
+      <div className="text-xs text-muted-foreground">Volume profile (estimated from bars)</div>
+      {p.availability !== "available" ? (
+        <div className="text-xs text-muted-foreground">unavailable: {p.reason}</div>
+      ) : (
+        <>
+          <ul className="num text-xs">
+            {(p.profiles ?? [])
+              .filter((x) => !x.developing)
+              .map((x) => (
+                <li key={x.profile}>
+                  {x.profile}: POC {px(x.poc)} · VA {px(x.val)}–{px(x.vah)}
+                </li>
+              ))}
+          </ul>
+          {p.acceptance_vs_prior && (
+            <div className="text-xs text-muted-foreground">{p.acceptance_vs_prior}</div>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
+function TradabilityBox({ r }: { r: TradabilityOut }) {
+  const label =
+    r.tradable === true ? "no blocking condition" : r.tradable === false ? "not tradable now" : "not assessable";
+  return (
+    <div>
+      <div className="text-xs text-muted-foreground">Tradability</div>
+      <div className={cn("font-medium", r.tradable === false ? "text-bad" : r.tradable ? "text-ok" : "text-warn")}>
+        {label}
+      </div>
+      <div className="num text-xs text-muted-foreground">
+        {r.blocking_reasons.length > 0 && `${r.blocking_reasons.join("; ")} · `}
+        {r.capacity_per_bar != null &&
+          `capacity ${fmtNum(r.capacity_per_bar)} ${r.currency}/bar at ${Math.round((r.participation ?? 0) * 100)}%`}
+        {r.gaps.share_ge_threshold != null &&
+          ` · gaps ≥${r.gaps.threshold_atr} ATR on ${Math.round(r.gaps.share_ge_threshold * 100)}% of bars`}
+        {" · spread/depth unavailable"}
+      </div>
+    </div>
+  );
+}
+
 /** Deterministic technical summary: conclusions first, numbers and evidence on demand. */
 export function TechnicalPanel({ t, mtf, scale }: { t: Technical; mtf?: Mtf; scale: number }) {
   const px = (v: number | null | undefined) => fmtNum(v == null ? v : v / scale);
@@ -248,6 +322,14 @@ export function TechnicalPanel({ t, mtf, scale }: { t: Technical; mtf?: Mtf; sca
               )}
             </div>
           </div>
+
+          {(t.vwap || t.volume_profile || t.tradability) && (
+            <div className="grid gap-4 text-sm sm:grid-cols-3">
+              {t.vwap && <VwapBox v={t.vwap} px={px} />}
+              {t.volume_profile && <ProfileBox p={t.volume_profile} px={px} />}
+              {t.tradability && <TradabilityBox r={t.tradability} />}
+            </div>
+          )}
 
           <div className="grid gap-4 text-sm sm:grid-cols-2">
             {!t.zones?.length && (
