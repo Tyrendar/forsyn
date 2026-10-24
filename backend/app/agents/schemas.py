@@ -58,10 +58,23 @@ class FundamentalReport(BaseReport):
     catalysts: list[Cited] = Field(default_factory=list, max_length=6)
 
 
+Reliability = Literal["demonstrated", "weak", "none"]
+RELIABILITY_ORDER = {"none": 0, "weak": 1, "demonstrated": 2}
+
+
+class ForecastReport(BaseReport):
+    forecast_summary: list[Cited] = Field(min_length=1, max_length=6)
+    reliability: Reliability = Field(
+        description="how far the measured track record supports using this forecast"
+    )
+    reliability_reason: str = Field(min_length=3, max_length=500)
+
+
 SCHEMAS: dict[str, type[BaseReport]] = {
     "technical": TechnicalReport,
     "quantitative": QuantReport,
     "fundamental": FundamentalReport,
+    "forecast": ForecastReport,
 }
 
 
@@ -69,12 +82,12 @@ def cited(report: BaseReport) -> list[list[str]]:
     groups = [c.evidence for c in report.key_points + report.risks]
     for name in ("entry_candidates", "stop_candidates", "targets"):
         groups += [lv.evidence for lv in getattr(report, name, [])]
-    for name in ("statistical_evidence", "probability_statements", "catalysts"):
+    for name in ("statistical_evidence", "probability_statements", "catalysts", "forecast_summary"):
         groups += [c.evidence for c in getattr(report, name, [])]
     return groups
 
 
-_ID = re.compile(r"\b[TQF]\d+\b")
+_ID = re.compile(r"\b[TQFK]\d+\b")
 _NUM = re.compile(r"(?<![A-Za-z_\d.])-?\d[\d,]*(?:\.\d+)?")
 
 
@@ -98,18 +111,22 @@ def _grounded(n: float, pool: list[float]) -> bool:
 
 def claim_texts(report: BaseReport) -> list[str]:
     texts = [report.summary] + [c.text for c in report.key_points + report.risks]
-    for name in ("statistical_evidence", "probability_statements", "catalysts"):
+    for name in ("statistical_evidence", "probability_statements", "catalysts", "forecast_summary"):
         texts += [c.text for c in getattr(report, name, [])]
     for name in ("entry_candidates", "stop_candidates", "targets"):
         texts += [lv.description for lv in getattr(report, name, [])]
-    for name in ("thesis", "robustness"):
+    for name in ("thesis", "robustness", "reliability_reason"):
         if getattr(report, name, None):
             texts.append(getattr(report, name))
     return texts
 
 
 def check_report(
-    report: BaseReport, ids: set[str], evidence_text: str, last_close: float | None
+    report: BaseReport,
+    ids: set[str],
+    evidence_text: str,
+    last_close: float | None,
+    context: dict | None = None,
 ) -> None:
     """Deterministic guards; any failure raises ValueError, which triggers a repair round.
 
@@ -145,6 +162,24 @@ def check_report(
             )
         if last_close:
             _check_levels(report, last_close)
+    if isinstance(report, ForecastReport):
+        _check_forecast(report, (context or {}).get("reliability") or {})
+
+
+def _check_forecast(report: ForecastReport, measured: dict[str, str]) -> None:
+    """The analyst may not rate the forecast more reliable than its measured track record, and
+    a forecast without demonstrated skill cannot carry a confident directional view."""
+    best = max((RELIABILITY_ORDER[v] for v in measured.values()), default=0)
+    if RELIABILITY_ORDER[report.reliability] > best:
+        allowed = [k for k, v in RELIABILITY_ORDER.items() if v <= best]
+        raise ValueError(
+            f"reliability '{report.reliability}' exceeds the measured track record "
+            f"({measured}); use one of {allowed}"
+        )
+    if report.reliability == "none" and report.confidence > 0.4:
+        raise ValueError("with reliability 'none' the confidence must be <= 0.4")
+    if report.reliability == "weak" and report.confidence > 0.6:
+        raise ValueError("with reliability 'weak' the confidence must be <= 0.6")
 
 
 def _check_levels(report: TechnicalReport, last_close: float) -> None:

@@ -6,8 +6,8 @@ import { mockFetch, renderWithProviders } from "./utils";
 
 // SYNTHETIC fixtures.
 const prefs: ModelPreferencesOut = {
-  roles: ["technical", "quantitative", "fundamental", "board"],
-  preferences: { technical: null, quantitative: null, fundamental: null, board: null },
+  roles: ["technical", "quantitative", "fundamental", "forecast", "board"],
+  preferences: { technical: null, quantitative: null, fundamental: null, forecast: null, board: null },
   options: [
     { provider: "zai", provider_name: "Z.ai", model: "glm-4.7-flash", tier: "fast", quality: 78, paid: false,
       configured: true, provider_status: "ok", confirmed: true, selectable: true, blocked_reason: null },

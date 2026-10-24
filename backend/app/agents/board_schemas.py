@@ -11,13 +11,15 @@ from pydantic import BaseModel, Field
 
 from app.agents.schemas import Bias, Cited, Horizon, _grounded, numbers
 
-Role = Literal["technical", "quantitative", "fundamental"]
-ROLES: tuple[str, ...] = ("technical", "quantitative", "fundamental")
+Role = Literal["technical", "quantitative", "fundamental", "forecast"]
+CORE_ROLES: tuple[str, ...] = ("technical", "quantitative", "fundamental")
+# The forecast analyst (local Kronos model) is optional: used when it ran, never required.
+ROLES: tuple[str, ...] = (*CORE_ROLES, "forecast")
 LONG, SHORT = "BUY / LONG CANDIDATE", "SELL / SHORT CANDIDATE"
 Decision = Literal[
     "BUY / LONG CANDIDATE", "SELL / SHORT CANDIDATE", "WAIT", "NO TRADE", "ANALYSIS INCOMPLETE"
 ]
-_SOURCE = re.compile(r"^[TQF]\d+$")
+_SOURCE = re.compile(r"^[TQFK]\d+$")
 
 
 class Case(BaseModel):

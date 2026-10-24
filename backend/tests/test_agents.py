@@ -52,6 +52,12 @@ def report_for(role: str, ids: list[str], bad_ids: bool = False) -> dict:
             "robustness": "Weak out of sample.",
             "model_limitations": ["Few trades."],
         }
+    elif role == "FORECAST":
+        base |= {
+            "forecast_summary": [{"text": "Model paths are mixed.", "evidence": cite}],
+            "reliability": "none",
+            "reliability_reason": "The track record shows no skill on this instrument.",
+        }
     else:
         base |= {"thesis": "Insufficient fundamental data.", "catalysts": []}
     return base
@@ -228,7 +234,9 @@ def test_agents_run_independently_with_valid_cited_reports(client, setup) -> Non
     full = client.get(f"/api/agent-runs/{run['id']}").json()
     assert full["status"] == "completed"
     reports = {r["agent"]: r for r in full["reports"]}
-    assert set(reports) == {"technical", "quantitative", "fundamental"}
+    assert set(reports) == {"technical", "quantitative", "fundamental", "forecast"}
+    # The optional forecast analyst is skipped (model unavailable), never guessed.
+    assert reports["forecast"]["status"] == "skipped" and reports["forecast"]["report"] is None
     for agent, prefix in (("technical", "T"), ("quantitative", "Q"), ("fundamental", "F")):
         r = reports[agent]
         assert r["status"] == "ok" and r["provider"] == "mistral"
@@ -254,7 +262,8 @@ def test_identical_inputs_reuse_reports_without_llm_calls(client, setup) -> None
     second = client.post(f"/api/instruments/{setup['iid']}/agents/run?force=true").json()
     assert second["id"] != first["id"] and len(llm.chats) == calls  # no new LLM calls
     reps = client.get(f"/api/agent-runs/{second['id']}").json()["reports"]
-    assert all(r["cached_from"] is not None for r in reps)
+    core = [r for r in reps if r["agent"] != "forecast"]
+    assert len(core) == 3 and all(r["cached_from"] is not None for r in core)
 
 
 def test_unavailable_llm_marks_analysis_incomplete_and_keeps_evidence(client, setup) -> None:
@@ -265,9 +274,9 @@ def test_unavailable_llm_marks_analysis_incomplete_and_keeps_evidence(client, se
     tasks = {t["name"]: t for t in full["tasks"]}
     assert tasks["evidence"]["status"] == "completed"
     assert all(tasks[a]["status"] == "failed" for a in ("technical", "quantitative", "fundamental"))
-    assert all(
-        r["status"] == "failed" and r["report"] is None and r["evidence"]["items"]
-        for r in full["reports"]
+    core = [r for r in full["reports"] if r["agent"] != "forecast"]
+    assert len(core) == 3 and all(
+        r["status"] == "failed" and r["report"] is None and r["evidence"]["items"] for r in core
     )
     with setup["sf"]() as db:
         assert db.scalars(select(LlmCall)).first() is not None

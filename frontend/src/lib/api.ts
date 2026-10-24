@@ -403,12 +403,15 @@ export interface AgentReportBody {
   model_limitations?: string[];
   thesis?: string;
   catalysts?: CitedOut[];
+  forecast_summary?: CitedOut[];
+  reliability?: "demonstrated" | "weak" | "none";
+  reliability_reason?: string;
 }
 
 export interface AgentReportRow {
   id: number;
-  agent: "technical" | "quantitative" | "fundamental";
-  status: "ok" | "failed";
+  agent: "technical" | "quantitative" | "fundamental" | "forecast";
+  status: "ok" | "failed" | "skipped";
   report: AgentReportBody | null;
   provider: string | null;
   model: string | null;
@@ -423,7 +426,7 @@ export interface AgentRun extends WorkflowRunOut {
   models?: ModelPreferences | null;
 }
 
-export type ModelRole = "technical" | "quantitative" | "fundamental" | "board";
+export type ModelRole = "technical" | "quantitative" | "fundamental" | "forecast" | "board";
 export interface ModelChoice { provider: string; model: string }
 export type ModelPreferences = Record<ModelRole, ModelChoice | null>;
 

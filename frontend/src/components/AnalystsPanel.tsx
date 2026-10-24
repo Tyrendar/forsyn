@@ -8,7 +8,14 @@ import { AUTO, ModelPicker, ROLE_LABELS } from "@/components/ModelPicker";
 import { type AgentReportRow, type LevelOut, type ModelChoice, type ModelPreferences, api } from "@/lib/api";
 import { cn } from "@/lib/utils";
 
-const TITLES = { technical: "Technical analyst", quantitative: "Quantitative analyst", fundamental: "Fundamental analyst" };
+const TITLES = {
+  technical: "Technical analyst",
+  quantitative: "Quantitative analyst",
+  fundamental: "Fundamental analyst",
+  forecast: "Forecast analyst (Kronos)",
+};
+const AGENTS = ["technical", "quantitative", "fundamental", "forecast"] as const;
+const RELIABILITY_TONE: Record<string, string> = { demonstrated: "text-ok", weak: "text-warn", none: "text-bad" };
 const BIAS_TONE: Record<string, string> = {
   bullish: "text-ok",
   bearish: "text-bad",
@@ -46,13 +53,23 @@ function ReportCard({ row, chosen }: { row: AgentReportRow; chosen?: ModelChoice
             {r.bias.replace("_", " ")} · confidence {Math.round(r.confidence * 100)}% · {r.horizon}
           </span>
         ) : (
-          <span className="text-sm font-medium text-bad">analysis incomplete</span>
+          <span className={cn("text-sm font-medium", row.status === "skipped" ? "text-muted-foreground" : "text-bad")}>
+            {row.status === "skipped" ? "skipped" : "analysis incomplete"}
+          </span>
         )}
       </div>
       {r ? (
         <>
           <p className="text-sm">{r.summary}</p>
           {r.thesis && <p className="text-sm text-muted-foreground">Thesis: {r.thesis}</p>}
+          {r.reliability && (
+            <p className="text-sm">
+              Forecast reliability (from its measured track record):{" "}
+              <span className={cn("font-medium", RELIABILITY_TONE[r.reliability])}>{r.reliability}</span>
+              {r.reliability_reason && <span className="text-muted-foreground"> — {r.reliability_reason}</span>}
+            </p>
+          )}
+          <CitedList title="Forecast" items={r.forecast_summary} lookup={lookup} />
           {r.trend_by_timeframe && Object.keys(r.trend_by_timeframe).length > 0 && (
             <p className="text-xs text-muted-foreground">
               {Object.entries(r.trend_by_timeframe).map(([tf, v]) => `${tf}: ${v}`).join(" · ")}
@@ -92,7 +109,7 @@ function ReportCard({ row, chosen }: { row: AgentReportRow; chosen?: ModelChoice
           </p>
         </>
       ) : (
-        <p className="text-xs text-bad">{row.error}</p>
+        <p className={cn("text-xs", row.status === "skipped" ? "text-muted-foreground" : "text-bad")}>{row.error}</p>
       )}
     </Card>
   );
@@ -174,7 +191,7 @@ export function AnalystsPanel({ id }: { id: number }) {
       )}
       <p className="text-xs text-muted-foreground">
         Models:{" "}
-        {(["technical", "quantitative", "fundamental", "board"] as const)
+        {([...AGENTS, "board"] as const)
           .map((role) => `${role === "board" ? "Board" : ROLE_LABELS[role].split(" ")[0]} → ${current[role]?.model ?? "auto"}`)
           .join(" · ")}
       </p>
@@ -184,7 +201,7 @@ export function AnalystsPanel({ id }: { id: number }) {
           Run #{r.id}: {r.status}
           {r.tasks.map((t) => ` · ${t.name} ${t.status}`).join("")}
           {r.models && Object.values(r.models).some(Boolean) &&
-            ` · chosen for this run: ${(["technical", "quantitative", "fundamental"] as const)
+            ` · chosen for this run: ${AGENTS
               .map((a) => `${a} → ${r.models?.[a]?.model ?? "auto"}`)
               .join(", ")}`}
         </p>
@@ -195,8 +212,8 @@ export function AnalystsPanel({ id }: { id: number }) {
           guessed. Check the AI providers page, then use “Update analysis” to resume.
         </p>
       )}
-      <div className="grid gap-4 xl:grid-cols-3">
-        {(["technical", "quantitative", "fundamental"] as const).map((agent) => {
+      <div className="grid gap-4 lg:grid-cols-2 2xl:grid-cols-4">
+        {AGENTS.map((agent) => {
           const row = [...(r?.reports ?? [])].reverse().find((x) => x.agent === agent);
           return row ? (
             <ReportCard key={agent} row={row} chosen={r?.models?.[agent]} />

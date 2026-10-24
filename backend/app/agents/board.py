@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session, joinedload
 
 from app.agents import runner
 from app.agents.board_schemas import (
+    CORE_ROLES,
     ROLES,
     Case,
     Clarification,
@@ -78,6 +79,15 @@ def _pack(r: AnalystReport) -> EvidencePack:
     return pack
 
 
+def board_reports(rows) -> dict[str, AnalystReport] | None:
+    """Reports the board reviews: the three core analysts (all required, status ok) plus the
+    optional forecast analyst when it produced a report. None if a core report is missing."""
+    latest = {r.agent: r for r in rows}  # last report per agent
+    if any(role not in latest or latest[role].status != "ok" for role in CORE_ROLES):
+        return None
+    return {r: latest[r] for r in ROLES if r in latest and latest[r].status == "ok"}
+
+
 def reports_hash(reports: dict[str, AnalystReport]) -> str:
     body = {role: [r.input_hash, r.report] for role, r in sorted(reports.items())}
     raw = BOARD_VERSION + json.dumps(body, sort_keys=True, default=str)
@@ -120,9 +130,9 @@ def build_inputs(ctx: Ctx) -> dict:
         rows = db.scalars(
             select(AnalystReport).where(AnalystReport.run_id == ctx.input["analysis_run_id"])
         ).all()
-        latest = {r.agent: r for r in rows}  # last report per agent
-        if set(latest) != set(ROLES) or any(r.status != "ok" for r in latest.values()):
-            raise ValueError("the board needs all three analyst reports to be complete")
+        latest = board_reports(rows)
+        if latest is None:
+            raise ValueError("the board needs all three core analyst reports to be complete")
         inst = db.get(
             Instrument, ctx.input["instrument_id"], options=[joinedload(Instrument.venue)]
         )

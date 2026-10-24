@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 from app.llm.gateway import Gateway
 from app.models import LlmProviderState, ModelPreferencesRow
 
-ROLES = ("technical", "quantitative", "fundamental", "board")
+ROLES = ("technical", "quantitative", "fundamental", "forecast", "board")
 
 
 class ModelChoice(BaseModel):
@@ -25,6 +25,7 @@ class ModelPreferences(BaseModel):
     technical: ModelChoice | None = None
     quantitative: ModelChoice | None = None
     fundamental: ModelChoice | None = None
+    forecast: ModelChoice | None = None
     board: ModelChoice | None = None
 
     def prefer(self, role: str) -> tuple[str, str] | None:

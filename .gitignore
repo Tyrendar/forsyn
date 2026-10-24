@@ -30,3 +30,6 @@ backups/
 # Coverage data (pytest --cov)
 .coverage
 htmlcov/
+
+# Downloaded model weights (Kronos)
+backend/.cache/

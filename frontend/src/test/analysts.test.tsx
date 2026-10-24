@@ -64,4 +64,32 @@ describe("AI analysts panel", () => {
     expect(screen.queryByText(/confidence/)).toBeNull();
     expect(screen.getByRole("button", { name: "Update analysis" })).toBeInTheDocument();
   });
+
+  it("shows the Kronos forecast analyst with its measured reliability, or why it was skipped", async () => {
+    const forecast: AgentRun["reports"][number] = {
+      id: 4, agent: "forecast", status: "ok", provider: "cloudflare", model: "@cf/openai/gpt-oss-120b",
+      cached_from: null, error: null,
+      evidence: { items: [{ id: "K2", statement: "Forecast 5-session return: median +1.2%", source: "calc:kronos",
+                            as_of: null }], missing: [], notes: [] },
+      report: {
+        bias: "neutral", confidence: 0.3, horizon: "days", summary: "Paths lean slightly up but the record is weak.",
+        key_points: [{ text: "Median path up.", evidence: ["K2"] }], risks: [], invalidation_conditions: [],
+        missing_information: [], assumptions: [],
+        forecast_summary: [{ text: "Median +1.2% over 5 sessions.", evidence: ["K2"] }],
+        reliability: "none", reliability_reason: "Direction hit rate CI includes 50%.",
+      },
+    };
+    routes(run("completed", [technical, forecast]));
+    renderWithProviders(<AnalystsPanel id={7} />);
+    expect(await screen.findByText("Forecast analyst (Kronos)")).toBeInTheDocument();
+    expect(screen.getByText(/Forecast reliability \(from its measured track record\)/)).toBeInTheDocument();
+    expect(screen.getByText("none")).toBeInTheDocument();
+    expect(screen.getByText("Median +1.2% over 5 sessions.")).toBeInTheDocument();
+
+    routes(run("completed", [technical, { ...forecast, status: "skipped", report: null, provider: null, model: null,
+      error: "The optional forecast model is not installed (missing: torch)." }]));
+    renderWithProviders(<AnalystsPanel id={8} />);
+    expect(await screen.findByText("skipped")).toBeInTheDocument();
+    expect(screen.getByText(/optional forecast model is not installed/)).toBeInTheDocument();
+  });
 });

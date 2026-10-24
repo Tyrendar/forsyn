@@ -5,10 +5,17 @@ export const ROLE_LABELS: Record<ModelRole, string> = {
   technical: "Technical analyst",
   quantitative: "Quantitative analyst",
   fundamental: "Fundamental analyst",
+  forecast: "Forecast analyst (Kronos)",
   board: "Investment board",
 };
 
-export const AUTO: ModelPreferences = { technical: null, quantitative: null, fundamental: null, board: null };
+export const AUTO: ModelPreferences = {
+  technical: null,
+  quantitative: null,
+  fundamental: null,
+  forecast: null,
+  board: null,
+};
 
 const keyOf = (c: ModelChoice | null) => (c ? `${c.provider}\u0000${c.model}` : "");
 

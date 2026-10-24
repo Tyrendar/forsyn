@@ -78,7 +78,7 @@ def start(
         raise HTTPException(422, "No stored bars: fetch market data before running the analysts.")
     prefs = _models(session, gw, body)
     key = f"analysis:{inst.id}:{latest.isoformat()}:{PROMPT_VERSION}"
-    key += _key_suffix(prefs, ("technical", "quantitative", "fundamental"))
+    key += _key_suffix(prefs, ("technical", "quantitative", "fundamental", "forecast"))
     if force:
         key += f":{uuid.uuid4()}"
     run, created = create_run(
@@ -154,12 +154,8 @@ def start_board(
     run = session.get(WorkflowRun, run_id)
     if run is None or run.kind != "analysis":
         raise HTTPException(404, "Analysis run not found")
-    latest = {r.agent: r for r in reports_for_run(session, run)}
-    if (
-        run.status != "completed"
-        or len(latest) < 3
-        or any(r.status != "ok" for r in latest.values())
-    ):
+    latest = board.board_reports(reports_for_run(session, run))
+    if run.status != "completed" or latest is None:
         raise HTTPException(
             409, "The board needs all three analyst reports; resume the analysis first."
         )
@@ -196,8 +192,8 @@ def board_for_analysis(run_id: int, session: SessionDep) -> dict | None:
     run = session.get(WorkflowRun, run_id)
     if run is None or run.kind != "analysis":
         raise HTTPException(404, "Analysis run not found")
-    latest = {r.agent: r for r in reports_for_run(session, run)}
-    if len(latest) < 3 or any(r.status != "ok" for r in latest.values()):
+    latest = board.board_reports(reports_for_run(session, run))
+    if latest is None:
         return None
     prefix = f"board:{run.input['instrument_id']}:{board.reports_hash(latest)}"
     brun = session.scalar(

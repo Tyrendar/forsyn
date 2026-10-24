@@ -21,6 +21,10 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+# Optional local forecasting model (Kronos). The app works without it; the forecast analyst
+# is then skipped. Only torch is needed (weights are fetched by app/forecast/weights.py):
+#   pip install --index-url https://download.pytorch.org/whl/cpu torch
+forecast = ["torch>=2.5"]
 dev = ["pytest>=8.3", "pytest-cov>=6.0", "pip-audit>=2.7", "httpx2>=2.13", "ruff>=0.8", "ta>=0.11"]
 
 [build-system]
@@ -37,6 +41,8 @@ addopts = "--basetemp=.pytest_tmp"
 [tool.ruff]
 line-length = 100
 target-version = "py312"
+# Vendored third-party code (Kronos, MIT) is kept as close to upstream as possible.
+extend-exclude = ["app/forecast/kronos_model"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP"]

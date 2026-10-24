@@ -24,7 +24,7 @@ def models_by_role(llm: AgentLLM) -> dict[str, Counter]:
 def test_preferences_are_validated_and_saved(client, setup) -> None:  # noqa: F811
     setup["install"](AgentLLM())
     g = client.get("/api/llm/preferences").json()
-    assert g["roles"] == ["technical", "quantitative", "fundamental", "board"]
+    assert g["roles"] == ["technical", "quantitative", "fundamental", "forecast", "board"]
     assert all(v is None for v in g["preferences"].values())  # automatic by default
     assert {(o["provider"], o["model"]) for o in g["options"]} >= {("mistral", SMALL)}
     r = client.put("/api/llm/preferences", json={"technical": LARGE})

@@ -80,6 +80,7 @@ Secrets stay in the backend: the browser talks only to the backend through the `
 | `FORSYN_IRAN_MARKETS` | enable TSE/IFB (TSETMC) and Codal (default `true`) |
 | `FORSYN_IRAN_PROXY` | optional proxy for TSETMC/Codal/TGJU only |
 | `FORSYN_YAHOO`, `FORSYN_YAHOO_SYMBOLS` | enable Yahoo; override its default symbol list |
+| `FORSYN_FORECAST_ENABLED` | local Kronos forecast analyst (default `true`; needs PyTorch) |
 | `FORSYN_PAPER_MONITOR_MINUTES` | paper-trading monitor interval (default 60; `0` = manual only) |
 | `TEST_DATABASE_URL` | optional Postgres for tests |
 | `FORSYN_LIVE_TESTS` | `1` runs tests that hit real exchange APIs |
@@ -201,6 +202,31 @@ quantitative, fundamental). Each one:
 If no provider produces a valid report, that analyst is marked **incomplete**. The reason is
 stored and nothing is guessed. Reports are AI interpretations of calculated evidence, not
 investment advice.
+
+### Forecast analyst (Kronos, runs locally)
+
+A 4th, optional analyst uses [Kronos](https://github.com/shiyu-coder/Kronos) (MIT), an open-source
+foundation model for candlestick data, run **on your PC's CPU** (Kronos-small, 24.7M parameters).
+For every instrument it computes:
+- **the forecast**: 30 sampled paths of the next 5 and 10 sessions (median, 10-90% range, share of
+  paths up), and a **plausibility check** against the instrument's own historical range of moves;
+- **its own track record**: walk-forward forecasts from 20 past dates (each using only data up to
+  that date), scored on direction (with a confidence interval), error versus a "no change"
+  forecast, and whether its 10-90% band really holds ~80% of outcomes.
+
+The app labels reliability as demonstrated, weak or none. The forecast analyst (an LLM, choosable
+in **Models**) may not rate the forecast above that label, and its confidence is capped when no
+skill is shown. Results are cached per latest bar; one instrument takes about 2-3 minutes.
+
+Setup: only PyTorch is needed (CPU build, from the PyTorch index):
+
+```powershell
+backend\.venv\Scripts\python -m pip install --no-deps --index-url https://download.pytorch.org/whl/cpu torch jinja2
+```
+
+The weights (~115 MB) download once from Hugging Face at pinned revisions, verified by SHA-256,
+into `backend/.cache/kronos`. Without PyTorch, the forecast analyst is shown as **skipped** and
+everything else works. `FORSYN_FORECAST_ENABLED=false` turns it off.
 
 ## Investment board
 

@@ -464,3 +464,20 @@ class ModelPreferencesRow(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     values: Mapped[dict] = mapped_column(JSON)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class ForecastCache(Base):
+    """A computed Kronos forecast + track record for one instrument at one latest bar."""
+
+    __tablename__ = "forecast_cache"
+    __table_args__ = (UniqueConstraint("instrument_id", "last_ts", "config_hash"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    instrument_id: Mapped[int] = mapped_column(
+        ForeignKey("instruments.id", ondelete="CASCADE"), index=True
+    )
+    last_ts: Mapped[str] = mapped_column(String(40))
+    config_hash: Mapped[str] = mapped_column(String(64))
+    result: Mapped[dict] = mapped_column(JSON)
+    seconds: Mapped[float] = mapped_column(Double)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

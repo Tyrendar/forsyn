@@ -56,6 +56,9 @@ class Settings(BaseSettings):
     # Paper-trading monitor: refresh daily bars for active paper positions, simulate them and
     # raise alerts every N minutes (0 = only when triggered from the UI/API).
     paper_monitor_minutes: int = Field(60, ge=0, alias="FORSYN_PAPER_MONITOR_MINUTES")
+    # Local Kronos forecast analyst (needs the optional `forecast` extra: torch etc.).
+    forecast_enabled: bool = Field(True, alias="FORSYN_FORECAST_ENABLED")
+    forecast_model: str = Field("NeoQuasar/Kronos-small", alias="FORSYN_FORECAST_MODEL")
 
 
 @lru_cache

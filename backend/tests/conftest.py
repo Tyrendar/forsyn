@@ -31,6 +31,15 @@ def alembic_config(url: str) -> Config:
     return cfg
 
 
+@pytest.fixture(autouse=True)
+def no_real_forecast_model(monkeypatch):
+    """Tests never load the real Kronos model (it may or may not be installed): the forecast
+    analyst is 'unavailable' unless a test installs a fake sampler (see test_forecast.py)."""
+    monkeypatch.setattr(
+        "app.forecast.evidence.unavailable_reason", lambda: "Forecast model disabled in tests."
+    )
+
+
 @pytest.fixture
 def db_url(tmp_path: Path) -> str:
     return os.environ.get("TEST_DATABASE_URL") or f"sqlite:///{tmp_path / 'test.db'}"

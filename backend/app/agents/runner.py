@@ -18,7 +18,7 @@ from app.llm.preferences import ModelPreferences
 from app.models import AnalystReport, Instrument, WorkflowRun
 from app.workflow.engine import Ctx, register
 
-PROMPT_VERSION = "agents-v7"
+PROMPT_VERSION = "agents-v8"
 CACHE_DAYS = 7
 
 COMMON_RULES = """Rules:
@@ -52,6 +52,13 @@ available for this instrument (corporate actions, official filings, returns in r
 Be explicit about missing financial data; do not fill gaps from general knowledge about the
 company. Catalysts must come from the evidence (e.g. a filing). Give a thesis only as strong as the
 evidence allows.""",
+    "forecast": """You are the FORECAST ANALYST. Interpret the output of a locally run K-line
+forecasting model (Kronos): the distribution of sampled future returns per horizon AND the
+model's own measured track record on this instrument. Weigh the forecast only as far as that
+track record supports: set `reliability` no higher than the app's computed label, and if the
+track record shows no skill say plainly that the forecast should not drive decisions. A wide
+10-90% range or a share of up-paths near 50% means the model itself is uncertain. Never treat
+a forecast as knowledge of the future.""",
 }
 
 
@@ -90,7 +97,25 @@ def messages(agent: str, pack: EvidencePack) -> list[dict]:
 
 
 def run_agent(ctx: Ctx, agent: str) -> dict:
-    pack_dict = ctx.deps["evidence"][agent]
+    pack_dict = ctx.deps["kronos"]["pack"] if agent == "forecast" else ctx.deps["evidence"][agent]
+    if agent == "forecast" and not pack_dict["items"]:
+        # Optional analyst: no local forecast (model not installed / disabled / too little
+        # history). Recorded as skipped, never guessed, and the run still completes.
+        with ctx.session_factory() as db:
+            db.add(
+                AnalystReport(
+                    run_id=ctx.run_id,
+                    instrument_id=ctx.input["instrument_id"],
+                    agent=agent,
+                    status="skipped",
+                    input_hash="-",
+                    prompt_version=PROMPT_VERSION,
+                    evidence=pack_dict,
+                    error="; ".join(pack_dict["missing"]) or "no forecast available",
+                )
+            )
+            db.commit()
+        return {"skipped": True}
     pack = EvidencePack(**{**pack_dict, "items": []})
     pack.items = [Evidence(**e) for e in pack_dict["items"]]
     prefer = chosen(ctx, agent)
@@ -143,7 +168,7 @@ def run_agent(ctx: Ctx, agent: str) -> dict:
             schema,
             max_tokens=3000,
             workflow_task_id=ctx.task_id,
-            check=lambda r: check_report(r, pack.ids, evidence_text, last_close),
+            check=lambda r: check_report(r, pack.ids, evidence_text, last_close, pack.context),
             deadline_s=900,  # free reasoning models are slow on full evidence packs
             prefer=prefer,
         )
@@ -197,6 +222,17 @@ def build_evidence(ctx: Ctx) -> dict:
         return {name: build(db, inst).to_dict() for name, build in BUILDERS.items()}
 
 
+def build_forecast(ctx: Ctx) -> dict:
+    """Deterministic step: local Kronos forecast + track record (cached). No LLM."""
+    from app.forecast.evidence import forecast_pack
+
+    with ctx.session_factory() as db:
+        inst = db.get(
+            Instrument, ctx.input["instrument_id"], options=[joinedload(Instrument.venue)]
+        )
+        return {"pack": forecast_pack(db, inst).to_dict()}
+
+
 register(
     "analysis",
     [
@@ -204,6 +240,8 @@ register(
         ("technical", ["evidence"], lambda c: run_agent(c, "technical")),
         ("quantitative", ["evidence"], lambda c: run_agent(c, "quantitative")),
         ("fundamental", ["evidence"], lambda c: run_agent(c, "fundamental")),
+        ("kronos", [], build_forecast),
+        ("forecast", ["kronos"], lambda c: run_agent(c, "forecast")),
     ],
 )
 

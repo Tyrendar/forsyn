@@ -1063,6 +1063,103 @@ frontend 33 passed; `tsc` clean; build OK. New tests cover:
 - Cloudflare's free tier is about 10,000 neurons/day shared across models. Heavy use falls back to
   Z.ai.
 
+## Follow-up: Kronos forecast analyst (2026-10-19)
+
+**Built**
+- `app/forecast/kronos_model/`: Kronos model code vendored from shiyu-coder/Kronos @67b630e
+  (MIT, LICENSE kept). Changes, each documented in the file headers:
+  - package-relative imports instead of a `sys.path` hack;
+  - no `tqdm`;
+  - an option to return every sampled path instead of their average;
+  - `huggingface_hub` and `einops` are optional (einops is only used in training code).
+- `app/forecast/weights.py`: downloads `config.json` + `model.safetensors` from Hugging Face at
+  **pinned revisions** (Kronos-small `901c26c`, tokenizer `0e01173`), verifies each against the
+  SHA-256 Hugging Face publishes, caches them in `backend/.cache/kronos` (git-ignored), reads
+  safetensors directly with torch, and loads strictly.
+  - Why: PyPI's file host is unreachable from this network while Hugging Face and the PyTorch
+    index are reachable. Only `torch` (CPU, installed with `--no-deps`) is needed.
+- `app/forecast/engine.py` (market-agnostic):
+  - **Current forecast:** 30 sampled paths from the last 128 daily bars for 5 and 10 sessions.
+    Future dates follow the weekdays the market actually traded.
+  - **Track record:** walk-forward from 20 past dates, 10 bars apart, using data up to each date
+    only. Scored on direction hit rate with a Wilson 95% CI, MAE versus a no-change forecast, and
+    10-90% band coverage.
+  - **Reliability label:** demonstrated (direction CI above 50% AND lower error), weak (one of the
+    two), or none.
+  - **Guards:**
+    - *plausibility*: a median outside the instrument's own historical 0.5-99.5% range of
+      h-session moves is IMPLAUSIBLE, and its reliability is forced to none;
+    - *out-of-range context*: a warning when the last close is more than 3 sd from the context mean.
+- Cache table `forecast_cache` (migration `0012`), keyed per instrument + latest bar + config.
+- Forecast analyst:
+  - `K*` evidence and a `ForecastReport` schema (forecast summary, reliability, reason);
+  - guards: the analyst can't rate reliability above the measured label, and confidence is
+    capped at 0.4 (none) / 0.6 (weak);
+  - workflow steps `kronos` (deterministic) → `forecast` (LLM);
+  - **optional**: without torch, disabled, or too little history, it is recorded as *skipped* and
+    the run still completes.
+- **Board:** the three core analysts are still required. The forecast analyst is included when
+  present: the reviewer can direct questions to it, and `K*` counts as source evidence.
+- **Model choice:** a "forecast" role in Models / defaults.
+- **UI:** a 4th card showing the reliability label, its reason and the forecast, or why it was
+  skipped.
+
+**Found while building (real data)**
+- The first live run gave Foolad a 5-session forecast of **-40%**. I compared it against
+  upstream's unmodified `KronosPredictor.predict`, which gave -40.0% against my -40.5%, so it is
+  model behaviour, not a pipeline bug.
+- Kronos z-scores each input window. With a 400-bar window, Foolad's last price was +4.1 sd above
+  the window mean, and the model snapped back toward that mean. With a 128-bar window the 5-session
+  forecast is +2.8%, but the 10-session one still collapses (-34%).
+- This led to the plausibility guard and the out-of-range warning, and the default context was
+  cut from 400 to 128 bars.
+- CPU time was about 19 min per instrument (400 bars, 3 horizons, 24×8 track-record paths). It
+  is now about 2.3 min (128 bars, horizons 5/10, 20×6 paths), cached per latest bar.
+
+**Tests (executed 2026-10-19):** backend 253 passed, 5 skipped on PostgreSQL. On SQLite, the
+last full run (before the two guard tests) gave 250 passed, 6 skipped; the extra skip there was
+the PyTorch-only test, as PyTorch was not installed yet. Frontend 34 passed; `tsc` clean; build
+OK. New tests cover:
+- Wilson CI and reliability labels;
+- each market's trading days;
+- quantiles and **no look-ahead** in the track record;
+- skill separating a right model from a wrong one;
+- overlap disclosure;
+- implausible-forecast and extreme-context guards;
+- report guards (reliability ceiling, confidence caps);
+- the full workflow with K-only evidence (independence) and caching;
+- the board with and without the forecast analyst;
+- the skipped path;
+- weight download SHA-256 rejection and caching;
+- the safetensors round trip;
+- the UI card.
+
+In tests a deterministic fake model stands in for Kronos.
+
+**Live (real Kronos-small on CPU, real LLM)**
+
+| | Foolad | BTC/USDT |
+|---|---|---|
+| Forecast 5 sessions (median) | +2.8% | +2.2% |
+| Forecast 10 sessions (median) | -34.3% (**implausible**) | +1.4% |
+| Track-record direction hits (5 / 10 sessions) | 40% / 53% | 55% / 35% |
+| Error vs no-change (skill, 5 / 10 sessions) | -0.29 / -0.45 | -0.19 / -0.36 |
+| 10-90% band coverage | 20-30% (ideal 80%) | 20-35% (ideal 80%) |
+| Reliability | **none** | **none** |
+
+- Foolad's end-to-end run #17 completed with all four analysts in 331 s. The forecast analyst
+  answered "insufficient evidence", confidence 0.3, reliability none, and called the 10-session
+  forecast implausible.
+
+**Limitations**
+- Zero-shot Kronos-small shows **no measurable skill** on these daily series so far: errors are
+  worse than no-change and the bands are far too narrow (overconfident). Fine-tuning per market
+  needs a GPU and the upstream qlib pipeline. Not done.
+- 20 track-record dates is a small sample, so the confidence intervals are wide.
+- CPU only: the 2 GB MX330 isn't worth the ~2.5 GB CUDA download.
+- PyTorch is installed without `sympy`/`networkx`/`fsspec`, which PyPI's blocked host would
+  supply. Inference doesn't need them; torch.compile and some advanced features would.
+
 ## Next step
 
 All 12 milestones are complete. Possible follow-ups:
