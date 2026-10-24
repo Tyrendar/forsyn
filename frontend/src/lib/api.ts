@@ -271,6 +271,24 @@ export interface TradabilityOut {
   unavailable: Record<string, string>;
 }
 
+export interface FindingOut {
+  module: string;
+  name: string;
+  kind: string;
+  status: "provisional" | "confirmed" | "failed" | "retrospective" | "n/a";
+  detected_at: string | null;
+  confirmed_at: string | null;
+  direction: "bullish" | "bearish" | "neutral" | null;
+  invalidation: string | null;
+}
+
+export interface ModuleOut {
+  module: string;
+  availability: "available" | "insufficient" | "unavailable" | "not_applicable";
+  reason: string | null;
+  findings: FindingOut[];
+}
+
 export interface LibraryRow {
   name: string;
   params: string;
@@ -290,6 +308,16 @@ export interface Technical {
   vwap?: VwapOut | null;
   volume_profile?: ProfileOut | null;
   tradability?: TradabilityOut | null;
+  modules?: ModuleOut[];
+  fibonacci?: {
+    legs: {
+      leg: string;
+      direction: string;
+      from: { price: number };
+      to: { price: number };
+      levels: { kind: string; ratio: number; price: number; confluence: string[] }[];
+    }[];
+  } | null;
   methodology?: { calc_version: string; config_hash: string };
   timeframe: Timeframe;
   adjusted: boolean;

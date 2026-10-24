@@ -13,7 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.config import get_settings
 
-CALC_VERSION = "ta-3.0"  # bump when a calculation or rule changes meaning
+CALC_VERSION = "ta-4.0"  # bump when a calculation or rule changes meaning
 
 
 class TechnicalConfig(BaseModel):
@@ -66,6 +66,28 @@ class TechnicalConfig(BaseModel):
     lvn_x: float = Field(0.5, gt=0, lt=1, description="low-volume node vs median bin")
     participation: float = Field(0.1, gt=0, le=1, description="share of traded value per bar")
     gap_atr: float = Field(0.5, gt=0, le=10, description="gap size counted, in ATR")
+    # Candlesticks (fractions of the bar's high-low range unless stated)
+    candle_doji: float = Field(0.1, gt=0, lt=0.5, description="body <= this = doji")
+    candle_small: float = Field(0.3, gt=0, lt=1, description="body <= this = small body")
+    candle_long: float = Field(0.6, gt=0, lt=1, description="body >= this = long body")
+    candle_shadow: float = Field(2.0, ge=1, le=10, description="long shadow vs body")
+    candle_trend_bars: int = Field(5, ge=2, le=50, description="bars defining prior trend")
+    recent_bars_patterns: int = Field(10, ge=1, le=200, description="bars reported as recent")
+    # Chart patterns, Fibonacci, divergence, gaps
+    pattern_lookback: int = Field(150, ge=30, le=2000, description="bars searched")
+    pattern_tol_atr: float = Field(0.6, gt=0, le=5, description="equal-level tolerance")
+    pattern_depth_atr: float = Field(1.0, gt=0, le=20, description="minimum swing depth")
+    pattern_min_bars: int = Field(5, ge=2, le=200, description="min bars between peaks")
+    flat_slope_atr: float = Field(0.02, gt=0, le=1, description="|slope| per bar = flat")
+    fit_tol_atr: float = Field(0.8, gt=0, le=5, description="max trendline residual")
+    pole_atr: float = Field(4.0, gt=0, le=50, description="flag pole minimum move")
+    pole_bars: int = Field(10, ge=2, le=100)
+    flag_max_bars: int = Field(15, ge=3, le=100)
+    harmonic_tol: float = Field(0.05, gt=0, le=0.3, description="ratio tolerance")
+    fib_confluence_atr: float = Field(0.25, gt=0, le=5)
+    divergence_min_bars: int = Field(5, ge=2, le=200)
+    divergence_max_bars: int = Field(60, ge=5, le=1000)
+    gap_hold_bars: int = Field(5, ge=1, le=100, description="bars without fill = held")
 
     @model_validator(mode="after")
     def _ordered(self) -> "TechnicalConfig":

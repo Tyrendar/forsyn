@@ -13,6 +13,7 @@ import numpy as np
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.analysis.config import current
 from app.analysis.technical import BENCHMARKS, annualization, technical_report
 from app.marketdata import registry
 from app.marketdata.series import adjustment_mode, load_series
@@ -492,6 +493,62 @@ def _volume_items(pack: EvidencePack, r: dict, tf: str, src: str, at) -> None:
     )
 
 
+def _finding_text(f: dict) -> str:
+    when = f"confirmed {f['confirmed_at'][:10]}" if f["confirmed_at"] else (
+        f"detected {(f['detected_at'] or '')[:10]}")  # fmt: skip
+    pts = ", ".join(f"{p['label']} {_f(p['price'], 6)}" for p in f["points"][:5])
+    return (f"{f['name']} [{f['status']}, {when}]: {pts}"
+            + (f"; invalidation: {f['invalidation']}" if f["invalidation"] else ""))  # fmt: skip
+
+
+def _pattern_items(pack: EvidencePack, r: dict, tf: str, src: str, at) -> None:
+    """Chart/candle patterns, divergence, gaps and Fibonacci confluence (primary timeframe).
+    Pattern names are rule detections, not proof of predictive value (validated in TA-6)."""
+    mods = {m["module"]: m["findings"] for m in r["modules"]}
+    charts = [f for f in mods.get("chart_patterns", []) if f["status"] != "failed"][:3]
+    if charts:
+        pack.add("T", f"[{tf}] chart patterns (rule detections from confirmed swings, "
+                 "alternatives kept, predictive value not validated): "
+                 + " | ".join(_finding_text(f) for f in charts), src, at)  # fmt: skip
+    candles = [f for f in mods.get("candles", []) if f["direction"] != "neutral"
+               and f["status"] in ("confirmed", "provisional")][-3:]  # fmt: skip
+    if candles:
+        pack.add("T", f"[{tf}] candlestick patterns (last {len(candles)}, geometry rules, not "
+                 "predictive by themselves): " + " | ".join(_finding_text(f) for f in candles),
+                 src, at)  # fmt: skip
+    recent_div = current().divergence_max_bars
+    for f in mods.get("divergence", []):
+        d = f["details"]
+        if d["bars_ago"] > recent_div:
+            continue
+        inds = ", ".join(d["indicators"])
+        pack.add("T", f"[{tf}] {_finding_text(f)}; indicators: {inds} "
+                 f"({d['independent_families']} independent famil"
+                 f"{'y' if d['independent_families'] == 1 else 'ies'})", src, at)  # fmt: skip
+    g = r["gaps"]
+    if g and g["summary"]["gaps_last_250"]:
+        sm = g["summary"]
+        last = g["recent"][-1]
+        pack.add("T", f"[{tf}] gaps: {sm['gaps_last_250']} in the last 250 bars, "
+                 f"{_pct(sm['filled_within_hold_share'])} filled quickly; stop gap exposure "
+                 f"{_pct(sm['stop_gap_exposure'])} of bars; latest {last['direction']} "
+                 f"{_f(last['size_atr'], 2)} ATR on {last['ts'][:10]} ({last['context']}, "
+                 f"{last['state']}, type hypothesis: {last['hypothesis']})", src, at)  # fmt: skip
+    fib = r["fibonacci"]
+    for leg in (fib or {}).get("legs", []):
+        if leg["leg"] == "previous leg":
+            continue
+        conf = [lv for lv in leg["levels"] if lv["confluence"]][:3]
+        if not conf:
+            continue
+        lv_txt = "; ".join(f"{lv['kind']} {lv['ratio']:g} = {_f(lv['price'], 6)} (with "
+                           f"{', '.join(lv['confluence'][:2])})" for lv in conf)  # fmt: skip
+        pack.add("T", f"[{tf}] Fibonacci {leg['leg']} {_f(leg['from']['price'], 6)} -> "
+                 f"{_f(leg['to']['price'], 6)} (confirmed swings), levels with zone confluence "
+                 f"only: {lv_txt}", src, at)  # fmt: skip
+    pack.missing.append("Breadth divergence: unavailable (no market breadth data).")
+
+
 def technical_pack(session: Session, inst: Instrument) -> EvidencePack:
     pack = EvidencePack("technical", instrument_info(inst), datetime.now(UTC).isoformat())
     tfs = _timeframes(session, inst)
@@ -553,6 +610,7 @@ def technical_pack(session: Session, inst: Instrument) -> EvidencePack:
         _structure_items(pack, r, tf.value, src, at, brief=tf != tfs[0])
         if tf == tfs[0]:
             _volume_items(pack, r, tf.value, src, at)
+            _pattern_items(pack, r, tf.value, src, at)
         atr, close = r["volatility"]["atr14"], r["last_close"]
         if atr and close:
             refs = ", ".join(

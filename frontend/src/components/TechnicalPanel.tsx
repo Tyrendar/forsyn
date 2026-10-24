@@ -1,6 +1,7 @@
 import { Card, CardTitle } from "@/components/ui/card";
 import type {
   DataQuality,
+  ModuleOut,
   Mtf,
   RegimeOut,
   StateOut,
@@ -207,6 +208,75 @@ function TradabilityBox({ r }: { r: TradabilityOut }) {
   );
 }
 
+const PATTERN_MODULES: Record<string, string> = {
+  chart_patterns: "Chart patterns (from confirmed swings; alternatives kept)",
+  candles: "Candlestick patterns (recent bars)",
+  divergence: "Divergence (confirmed pivot pairs)",
+  gaps: "Gaps (type is a hypothesis)",
+};
+const STATUS_TONE: Record<string, string> = {
+  confirmed: "text-ok",
+  failed: "text-muted-foreground line-through",
+  provisional: "text-warn",
+};
+
+function PatternModules({ modules }: { modules: ModuleOut[] }) {
+  const shown = modules.filter((m) => m.module in PATTERN_MODULES);
+  if (!shown.length) return null;
+  return (
+    <div className="grid gap-4 text-sm sm:grid-cols-2">
+      {shown.map((m) => (
+        <div key={m.module}>
+          <div className="text-xs text-muted-foreground">{PATTERN_MODULES[m.module]}</div>
+          {m.findings.length === 0 ? (
+            <div className="text-xs text-muted-foreground">none detected</div>
+          ) : (
+            <ul className="num text-xs">
+              {[...m.findings]
+                .sort((a, b) => (b.detected_at ?? "").localeCompare(a.detected_at ?? ""))
+                .slice(0, 6)
+                .map((f) => (
+                <li key={`${f.name}${f.detected_at}`} title={f.invalidation ?? undefined}>
+                  <span className={f.direction === "bullish" ? "text-ok" : f.direction === "bearish" ? "text-bad" : ""}>
+                    {f.name}
+                  </span>{" "}
+                  <span className={STATUS_TONE[f.status] ?? "text-muted-foreground"}>{f.status}</span>{" "}
+                  <span className="text-muted-foreground">
+                    {(f.confirmed_at ?? f.detected_at ?? "").slice(0, 10)}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function FibBox({ fib, px }: { fib: NonNullable<Technical["fibonacci"]>; px: (x: number) => string }) {
+  return (
+    <div className="text-sm">
+      <div className="text-xs text-muted-foreground">
+        Fibonacci (confirmed-swing anchors; only levels with zone confluence are listed)
+      </div>
+      <ul className="num text-xs">
+        {fib.legs.map((leg) => {
+          const conf = leg.levels.filter((l) => l.confluence.length > 0);
+          return (
+            <li key={leg.leg}>
+              {leg.leg} {px(leg.from.price)} → {px(leg.to.price)}:{" "}
+              {conf.length === 0
+                ? "no confluent level"
+                : conf.map((l) => `${l.kind[0]}${l.ratio} ${px(l.price)} (${l.confluence[0]})`).join(" · ")}
+            </li>
+          );
+        })}
+      </ul>
+    </div>
+  );
+}
+
 /** Deterministic technical summary: conclusions first, numbers and evidence on demand. */
 export function TechnicalPanel({ t, mtf, scale }: { t: Technical; mtf?: Mtf; scale: number }) {
   const px = (v: number | null | undefined) => fmtNum(v == null ? v : v / scale);
@@ -365,6 +435,10 @@ export function TechnicalPanel({ t, mtf, scale }: { t: Technical; mtf?: Mtf; sca
               )}
             </div>
           </div>
+
+          {t.modules && <PatternModules modules={t.modules} />}
+
+          {t.fibonacci && <FibBox fib={t.fibonacci} px={px} />}
 
           {t.indicator_library && t.indicator_library.length > 0 && (
             <details className="text-xs">

@@ -199,6 +199,26 @@ Spread, depth, market impact and all **order-flow** analysis are reported as **u
 no current source provides quotes, an order book or trades. FX and TGJU have no volume, so
 their VWAP, profile and volume flow are unavailable too.
 
+**Patterns and price behaviour.** All are deterministic rules with a status and an invalidation
+level. None is treated as predictive until it has been evaluated (TA-6).
+- **Candlesticks** (32 patterns): geometry thresholds and prior-trend context from bars before
+  the pattern. Limit-locked bars never form a pattern. A pattern is confirmed by a close beyond
+  its extreme within 3 bars; otherwise it fails or expires.
+- **Chart patterns** come only from confirmed swings, so detection never uses unseen bars. They
+  cover double/triple tops and bottoms, (inverse) head and shoulders, triangles, wedges,
+  rectangles, channels, broadening, diamond, flags and pennants, (inverse) cup and handle,
+  rounding tops and bottoms, ABCD, Gartley/Bat/Butterfly/Crab and an approximate Wolfe wave.
+  Overlapping alternatives are kept.
+- **Gaps:** size in ATR; full or partial; fill, hold or quick failure; weekend, holiday or
+  suspension context. The breakaway, continuation and exhaustion types are labelled as
+  hypotheses.
+- **Fibonacci:** retracements, extensions and ABC projections on the last, previous and major
+  confirmed legs. Only levels that coincide with an S/R zone are highlighted.
+- **Divergence:** regular and hidden, on explicit confirmed pivot pairs for RSI, Stochastic,
+  MACD, OBV, MFI and the benchmark ratio. It is dated when the second pivot is confirmed.
+  Indicators that agree are grouped, and their independent families are counted. Breadth
+  divergence is unavailable.
+
 Thresholds (pivots, levels, breakouts, ADX/RSI labels, quality checks) can be overridden with
 `FORSYN_TECHNICAL_CONFIG`. Every report carries a calculation version and a config hash.
 

@@ -177,6 +177,7 @@ def structure(df: pd.DataFrame, k: int, tol: float, timeframe: str, quality: str
         "findings": findings,
         "raw": raw,  # Swing objects for other modules (popped before serialization)
         "raw_breaks": evs,
+        "raw_seq": seq,
         "rule": f"swing = extreme of {2 * k + 1} bars, confirmed {k} bars later; provisional "
         "swings are never used for breaks",
     }

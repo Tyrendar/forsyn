@@ -17,12 +17,26 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from typing import Literal
 
+import numpy as np
 import pandas as pd
 
 Kind = Literal["observation", "rule", "interpretation", "validated"]
 Status = Literal["provisional", "confirmed", "failed", "retrospective", "n/a"]
 Direction = Literal["bullish", "bearish", "neutral"] | None
 Availability = Literal["available", "insufficient", "unavailable", "not_applicable"]
+
+
+def plain(v):
+    """JSON-safe copy: numpy scalars become Python numbers, timestamps ISO strings."""
+    if isinstance(v, dict):
+        return {k: plain(x) for k, x in v.items()}
+    if isinstance(v, list | tuple):
+        return [plain(x) for x in v]
+    if isinstance(v, np.generic):
+        return v.item()
+    if isinstance(v, datetime | pd.Timestamp):
+        return v.isoformat()
+    return v
 
 
 def iso(t) -> str | None:
@@ -56,7 +70,7 @@ class Finding:
     details: dict = field(default_factory=dict)
 
     def to_dict(self) -> dict:
-        return asdict(self)
+        return plain(asdict(self))
 
 
 @dataclass

@@ -6,6 +6,7 @@ import type {
   BarSeries,
   Capabilities,
   FetchReport,
+  FindingOut,
   Instrument,
   MarketVenue,
   Mtf,
@@ -394,6 +395,46 @@ describe("Technical analysis panel", () => {
     expect(screen.queryByText(/week to date: POC/)).not.toBeInTheDocument(); // developing hidden
     expect(screen.getByText("not assessable")).toBeInTheDocument();
     expect(screen.getByText(/gaps ≥0.5 ATR on 10% of bars · spread\/depth unavailable/)).toBeInTheDocument();
+  });
+
+  it("lists pattern findings with status and Fibonacci levels with confluence only", async () => {
+    const f = (module: string, name: string, status: FindingOut["status"], direction: FindingOut["direction"]): FindingOut => ({
+      module, name, kind: "rule", status, direction, detected_at: "2026-10-10T00:00:00+00:00",
+      confirmed_at: status === "confirmed" ? "2026-10-12T00:00:00+00:00" : null, invalidation: "a close above 2",
+    });
+    const t: Technical = {
+      ...technical,
+      modules: [
+        { module: "chart_patterns", availability: "available", reason: null,
+          findings: [f("chart_patterns", "double top", "confirmed", "bearish")] },
+        { module: "candles", availability: "available", reason: null,
+          findings: [f("candles", "hammer", "failed", "bullish")] },
+        { module: "divergence", availability: "available", reason: null, findings: [] },
+        { module: "order_flow", availability: "unavailable", reason: "no order book", findings: [] },
+      ],
+      fibonacci: { legs: [
+        { leg: "last leg", direction: "up", from: { price: 1.2 }, to: { price: 1.8 },
+          levels: [{ kind: "retracement", ratio: 0.382, price: 1.57, confluence: ["SMA50"] },
+                   { kind: "retracement", ratio: 0.5, price: 1.5, confluence: [] }] },
+      ] },
+    };
+    mockFetch((url) => {
+      if (url.startsWith("/api/health")) return [200, healthy];
+      if (url.endsWith("/capabilities")) return [200, cryptoCaps];
+      if (url.includes("/analysis/technical")) return [200, t];
+      if (url.includes("/analysis/mtf")) return [200, mtf];
+      if (url.includes("/bars")) return [200, series()];
+      if (url.startsWith("/api/instruments/7")) return [200, inst];
+      return [404, { detail: "Not found" }];
+    });
+    renderWithProviders(<App />, "/instruments/7");
+    expect(await screen.findByText("Chart patterns (from confirmed swings; alternatives kept)")).toBeInTheDocument();
+    expect(screen.getByText("double top")).toBeInTheDocument();
+    expect(screen.getByText("2026-10-12")).toBeInTheDocument(); // confirmation date shown
+    expect(screen.getByText("hammer").closest("li")).toHaveTextContent("hammer failed 2026-10-10");
+    expect(screen.getByText("none detected")).toBeInTheDocument(); // divergence: explicit empty
+    expect(screen.getByText(/last leg 1.2 → 1.8: r0.382 1.57 \(SMA50\)/)).toBeInTheDocument();
+    expect(screen.queryByText(/r0.5 1.5/)).not.toBeInTheDocument(); // no confluence: not listed
   });
 
   it("contains a malformed analysis response instead of crashing the page", async () => {

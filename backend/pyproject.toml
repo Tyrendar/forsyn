@@ -46,6 +46,8 @@ extend-exclude = ["app/forecast/kronos_model"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP"]
+# Pattern checks pass lambdas that are called immediately inside the same loop iteration.
+per-file-ignores = { "app/analysis/chart_patterns.py" = ["B023"] }
 
 [tool.ruff.lint.isort]
 known-third-party = ["alembic"]

@@ -1478,6 +1478,110 @@ unavailable.
 - divergence on explicit pivot pairs with confirmation times and duplicate suppression;
 - no-look-ahead tests for every detector.
 
+### TA-4: Patterns and price behaviour (2026-10-24)
+
+**Built**
+- `candles.py`: 32 candlestick patterns as vectorized boolean rules.
+  - Includes doji, spinning top, marubozu, hammer/hanging man, inverted hammer/shooting star,
+    engulfing, piercing/dark cloud, harami, tweezers, kicker, inside/outside bar, morning/
+    evening star, abandoned baby, three soldiers/crows, three inside/outside, rising/falling
+    three methods.
+  - Configurable geometry (fractions of the bar range) and prior-trend context from bars before
+    the pattern (±0.5 ATR).
+  - Zero-range (locked) bars are excluded.
+  - Status: confirmed (close beyond the pattern extreme within 3 bars), failed (opposite close,
+    or expired), provisional, or n/a for neutral shapes.
+  - `candle_counts` records occurrences in the whole series for TA-6.
+- `chart_patterns.py`: patterns from confirmed swings only, so `detected_at` is the
+  confirmation of the last swing; status comes from later closes only.
+  - Patterns: double/triple tops and bottoms, (inverse) H&S with a sloped neckline,
+    least-squares trendline patterns (rectangle, ascending/descending/symmetrical triangle,
+    rising/falling wedge and channel, broadening), diamond, flag/pennant (strongest pole among
+    admissible consolidation lengths), (inverse) cup and handle (quadratic fit), rounding
+    top/bottom, ABCD, Gartley/Bat/Butterfly/Crab ratio windows, Wolfe wave (approximation).
+  - Each pattern documents its geometry, tolerance, breakout rule, target method and
+    invalidation. Alternatives are kept.
+- `gaps.py`:
+  - opening gaps ≥ 0.5 ATR, full or partial;
+  - context from the data: weekend/holiday, reopening after N missing sessions, overnight;
+  - fill / held / open, and quick-fill failure;
+  - type hypotheses (breakaway, continuation, exhaustion, with exhaustion retrospective after
+    a fill);
+  - stop-gap exposure.
+- `fibonacci.py`: last, previous (with ABC projections and the measured move) and major
+  confirmed legs; retracements 23.6-78.6%, extensions 127.2-261.8%. Each level lists the S/R
+  zone sources it coincides with.
+- `divergence.py`:
+  - regular and hidden divergence on consecutive confirmed pivot pairs (5-60 bars apart);
+  - indicators: RSI, Stochastic, MACD histogram, OBV, MFI and the benchmark ratio;
+  - detection time = confirmation of the second pivot;
+  - one finding per pair and type, with independent-family counts and only the latest pair
+    per type;
+  - breadth divergence unavailable.
+- `Finding.to_dict` now converts numpy scalars, so every finding serializes to JSON.
+- Report keys: `fibonacci`, `gaps`, `candle_counts`; modules: `candles`, `chart_patterns`,
+  `gaps`, `divergence`.
+  - Evidence: up to 3 non-failed chart patterns, recent decided or pending candles,
+    divergences confirmed within 60 bars, a gap summary, and Fibonacci levels with confluence
+    only.
+  - UI: findings lists (newest first, with status) and a Fibonacci confluence box.
+- `CALC_VERSION` is now `ta-4.0`. The pattern module has a ruff B023 exception: its lambdas run
+  inside the same loop iteration.
+
+**Real data (dev DB)**
+- Foolad: confirmed inverse H&S (2026-09-13 → 09-14); provisional bull flag and bearish Wolfe
+  candidate; a regular bullish divergence agreeing across 3 families; 119 gaps in the last 250
+  sessions (57% filled quickly).
+- BTC daily: double tops/bottoms confirmed and failed; no gaps (24/7).
+- BTC 1h: inverse H&S confirmed; bull flag.
+- Fixed after seeing real data:
+  - flag pole mis-measured (it took the longest consolidation instead of the strongest pole);
+  - the UI dropped the newest chart pattern (lists had mixed ordering).
+
+**Tests (executed 2026-10-24)**
+- Backend: 320 passed, 5 skipped, on both SQLite and PostgreSQL (sequential runs).
+- New in `tests/test_ta_patterns.py` (14 tests):
+  - single candles with trend context (hammer vs hanging man), locked bars excluded;
+  - multi-candle patterns;
+  - confirmation, failure, expiry, provisional status; candle no-look-ahead by truncation;
+  - double top confirmed and failed; H&S and inverse;
+  - symmetrical/ascending triangle, rectangle, breakout;
+  - ABCD and Gartley ratios; flag pole and cup;
+  - chart-pattern no-look-ahead (nothing detected early);
+  - gaps: fill, suspension context, breakaway, too-recent state, weekend context;
+  - Fibonacci levels, projections and confluence by hand;
+  - regular bullish divergence with confirmation time, grouping and no-look-ahead;
+  - report and evidence across 10 synthetic markets.
+- Frontend: 38 passed (1 new); `tsc` clean; ruff clean.
+- Checked in the browser on BTC.
+- Timing on an idle machine:
+
+  | | Bars | Report | Evidence pack |
+  |---|---|---|---|
+  | Foolad | 4,249 | about 1.0 s | 1.2 s |
+  | BTC | 1,000 | 0.3-0.4 s | 1.0 s |
+
+**Limitations**
+- Pattern names are not evidence of edge. Nothing here is validated until the TA-6 event
+  studies.
+- Diamond, Wolfe and rounding patterns are approximations; flag and rounding detection is
+  re-evaluated each bar (relative to the latest bar).
+- Pattern tolerances are ATR-based defaults, not tuned per market. Tuning on the test set is
+  out of bounds (TA-6).
+- BTC's evidence pack is about 20k characters across three timeframes. The bounded LLM digest
+  is TA-7.
+
+**Next: TA-5, Elliott Wave and advanced analysis.** Acceptance criteria:
+- a dedicated Elliott Wave module generating impulse candidates (with extensions, truncation,
+  diagonals) and corrective candidates (zigzag, flat incl. expanded/running, triangle, W-X-Y);
+- hard rules separate from guidelines; measured Fibonacci relationships; multi-degree nesting;
+  alternative counts with invalidation and provisional/confirmed status; optional and
+  configurable;
+- cycles and seasonality with out-of-sample stability;
+- relative-strength extensions (ratio, downside beta, correlation change, leaders/laggards);
+- breadth unavailable;
+- no-look-ahead tests.
+
 ## Next step
 
 All 12 milestones are complete. Possible follow-ups:

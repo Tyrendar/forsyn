@@ -10,9 +10,14 @@ from sqlalchemy.orm import Session, joinedload
 
 from app.analysis import indicators as ind
 from app.analysis import structure as st
+from app.analysis.candles import candle_findings
+from app.analysis.chart_patterns import chart_patterns
 from app.analysis.config import TechnicalConfig, current
 from app.analysis.data_quality import assess
-from app.analysis.findings import Finding, ModuleResult, Point, iso
+from app.analysis.divergence import divergence_findings
+from app.analysis.fibonacci import fib_report
+from app.analysis.findings import Finding, ModuleResult, Point, iso, plain
+from app.analysis.gaps import gap_report
 from app.analysis.markets import rules_for
 from app.analysis.profile import profile_levels, profile_report
 from app.analysis.regime import regime
@@ -241,7 +246,8 @@ def technical_report(
                 "volume": None, "levels": [], "breakouts": [], "relative_strength": None,
                 "liquidity": None, "overlays": {}, "modules": [], "indicator_library": [],
                 "structure": None, "zones": [], "regime": None, "vwap": None,
-                "volume_profile": None, "tradability": None}  # fmt: skip
+                "volume_profile": None, "tradability": None, "fibonacci": None,
+                "gaps": None, "candle_counts": {}}  # fmt: skip
 
     h, lo, c, v = df["high"], df["low"], df["close"], df["volume"]
     s20, s50, s200 = ind.sma(c, 20), ind.sma(c, 50), ind.sma(c, 200)
@@ -338,6 +344,7 @@ def technical_report(
 
     struct = structure(df, cfg.pivot_k, cfg.equal_tol_atr * atr_last, tf.value, dq.state)
     raw_swings, raw_breaks = struct.pop("raw"), struct.pop("raw_breaks")
+    seq = struct.pop("raw_seq")
     reg = regime(df, cfg, rules, dq.state, tf.value)
     vw = vwap_report(df, raw_close, tf.value, rules, cfg, raw_swings, raw_breaks, atr_last,
                      dq.state)  # fmt: skip
@@ -352,6 +359,13 @@ def technical_report(
         notional,
     )  # fmt: skip
 
+    zs = zones(df, atr_last, cfg, tf.value, rules, now, anchor_levels(vw) + profile_levels(vp))
+    candles, candle_counts = candle_findings(df, cfg, tf.value, dq.state)
+    gaps = gap_report(df, cfg, dict(ls.gaps), rules.timezone, tf != Timeframe.D1, tf.value,
+                      dq.state)  # fmt: skip
+    bench_close = bench_df["close"] if bench_df is not None else None
+    divs = divergence_findings(df, raw_swings, cfg, atr_last, tf.value, dq.state, bench_close)
+
     def module(name: str, block: dict) -> ModuleResult:
         ok = block.get("availability") == "available"
         return ModuleResult(name, "available" if ok else "unavailable", block.get("reason"),
@@ -363,6 +377,11 @@ def technical_report(
         ModuleResult("regime", "available", None, reg.pop("findings")),
         module("vwap", vw),
         module("volume_profile", vp),
+        ModuleResult("candles", "available", None, candles),
+        ModuleResult("chart_patterns", "available", None,
+                     chart_patterns(df, seq, cfg, atr_last, tf.value, dq.state)),
+        ModuleResult("gaps", "available", None, gaps.pop("findings")),
+        ModuleResult("divergence", "available", None, divs),
         ModuleResult("order_flow", "unavailable", "no trade or order-book data from current "
                      "sources (OHLCV only): spread, depth, imbalance, microprice, trade "
                      "classification, cumulative delta and price impact are not computed"),
@@ -400,9 +419,10 @@ def technical_report(
         "modules": [m.to_dict() for m in modules],
         "indicator_library": indicator_library(df),
         "structure": struct,
-        "zones": zones(
-            df, atr_last, cfg, tf.value, rules, now, anchor_levels(vw) + profile_levels(vp)
-        ),
+        "zones": zs,
+        "fibonacci": fib_report(seq, raw_swings, df, zs, atr_last, cfg),
+        "gaps": plain(gaps),
+        "candle_counts": candle_counts,
         "regime": reg,
         "vwap": vw,
         "volume_profile": vp,
