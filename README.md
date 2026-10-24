@@ -81,6 +81,7 @@ Secrets stay in the backend: the browser talks only to the backend through the `
 | `FORSYN_IRAN_PROXY` | optional proxy for TSETMC/Codal/TGJU only |
 | `FORSYN_YAHOO`, `FORSYN_YAHOO_SYMBOLS` | enable Yahoo; override its default symbol list |
 | `FORSYN_FORECAST_ENABLED` | local Kronos forecast analyst (default `true`; needs PyTorch) |
+| `FORSYN_TECHNICAL_CONFIG` | JSON overrides for technical thresholds (see `backend/app/analysis/config.py`) |
 | `FORSYN_PAPER_MONITOR_MINUTES` | paper-trading monitor interval (default 60; `0` = manual only) |
 | `TEST_DATABASE_URL` | optional Postgres for tests |
 | `FORSYN_LIVE_TESTS` | `1` runs tests that hit real exchange APIs |
@@ -131,6 +132,22 @@ lines, breakout markers and an RSI pane. API: `GET /api/instruments/{id}/analysi
 Conventions: EMA seeded with an SMA; RSI/ATR/ADX use Wilder smoothing; Bollinger uses population
 standard deviation. Indicators run over the full stored history, on adjusted prices where
 available, and never interpolate gaps. Volatility is annualized from the market's schedule.
+
+**Data quality.** Every series gets one state, with the issues behind it:
+- **invalid**: broken ordering or OHLC;
+- **insufficient**: fewer than 30 bars;
+- **degraded**: stale data, missing bars or uncertain corporate actions in the last 250 bars,
+  recent price spikes or repeated identical bars, many single-price bars, unadjusted jumps;
+- **valid**: none of these.
+
+Older issues are listed as notes. The risk gate vetoes invalid or insufficient data and warns on
+degraded data.
+
+**Weekly and monthly** trends are built from stored daily bars, using **completed periods
+only**. Weeks are Mon-Sun, or Sat-Fri for Tehran.
+
+Thresholds (pivots, levels, breakouts, ADX/RSI labels, quality checks) can be overridden with
+`FORSYN_TECHNICAL_CONFIG`. Every report carries a calculation version and a config hash.
 
 ## Quantitative analysis and backtesting
 

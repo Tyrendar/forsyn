@@ -41,6 +41,9 @@ PAPER_TYPES = {
     8: (AssetClass.ETF, InstrumentType.FUND),
 }
 
+# Prices are in rials (IRR), never tomans; volume counts the traded securities.
+UNITS = {InstrumentType.STOCK: "share", InstrumentType.RIGHTS: "right", InstrumentType.FUND: "unit"}
+
 
 class TsetmcClient:
     """Shared HTTP client: one session, minimum spacing between requests, small TTL cache."""
@@ -112,6 +115,7 @@ class TsetmcAdapter(MarketDataAdapter):
                         external_id=str(row["insCode"]), symbol=symbol, name=name,
                         asset_class=asset_class, instrument_type=itype, base_currency=None,
                         quote_currency="IRR", active=True, isin=isin, name_fa=name,
+                        price_unit=f"IRR per {UNITS[itype]}", volume_unit=f"{UNITS[itype]}s",
                     )
                 )  # fmt: skip
         return specs

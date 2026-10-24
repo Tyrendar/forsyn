@@ -71,6 +71,7 @@ class CcxtAdapter(MarketDataAdapter):
                 itype, label = InstrumentType.PERPETUAL, "perpetual"
             else:
                 continue  # other types (dated futures, options) or served by another venue
+            tick, lot = self._step(m, "price"), self._step(m, "amount")
             specs.append(
                 InstrumentSpec(
                     external_id=str(m["id"]),
@@ -81,9 +82,27 @@ class CcxtAdapter(MarketDataAdapter):
                     base_currency=m["base"],
                     quote_currency=m["quote"],
                     active=m.get("active") is not False,
+                    price_unit=f"{m['quote']} per {m['base']}",
+                    # CCXT documents spot OHLCV volume in base units; derivative venues differ
+                    # (contracts or base), so it stays unknown there.
+                    volume_unit=m["base"] if itype == InstrumentType.SPOT else None,
+                    tick_size=tick,
+                    lot_size=lot,
                 )
             )
         return specs
+
+    def _step(self, m: dict, key: str) -> float | None:
+        """Minimum increment from CCXT precision (tick-size or decimal-places mode)."""
+        p = (m.get("precision") or {}).get(key)
+        if p is None:
+            return None
+        mode = getattr(self.ex, "precisionMode", None)
+        if mode == ccxt.TICK_SIZE:
+            return float(p)
+        if mode == ccxt.DECIMAL_PLACES:
+            return 10.0 ** -int(p)
+        return None
 
     def fetch_bars(
         self, external_id: str, symbol: str, timeframe: Timeframe, since: datetime | None,

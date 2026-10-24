@@ -113,13 +113,22 @@ class YahooAdapter(MarketDataAdapter):
             asset, kind = TYPES[itype]
         else:
             raise AdapterError("bad_request", f"{sym}: Yahoo type {itype} is not supported")
-        display = sym
+        display, ccy = sym, meta.get("currency") or "?"
         if itype == "CURRENCY" and len(sym) == 8 and sym.endswith("=X"):
             base, display = sym[:3], f"{sym[:3]}/{sym[3:6]}"
+        price_unit, volume_unit = {
+            "EQUITY": (f"{ccy} per share", "shares"),
+            "ETF": (f"{ccy} per share", "shares"),
+            "CURRENCY": (f"{ccy} per {base}" if base else None, None),
+            "INDEX": ("index points", None),
+        }.get(itype, (None, None))
+        if kind == InstrumentType.FUTURE:  # COMEX/NYMEX metals are quoted per troy ounce
+            price_unit, volume_unit = f"{ccy} per troy ounce", "contracts"
         return InstrumentSpec(
             external_id=sym, symbol=display, name=name, asset_class=asset, instrument_type=kind,
-            base_currency=base, quote_currency=meta.get("currency") or "?", active=True,
+            base_currency=base, quote_currency=ccy, active=True,
             exchange=meta.get("fullExchangeName"), calendar=CALENDARS.get(meta.get("exchangeName")),
+            price_unit=price_unit, volume_unit=volume_unit,
         )  # fmt: skip
 
     def list_instruments(self) -> list[InstrumentSpec]:

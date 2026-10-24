@@ -280,6 +280,35 @@ describe("Technical analysis panel", () => {
     expect(screen.getByText("calculated, not predicted", { exact: false })).toBeInTheDocument();
   });
 
+  it("shows the data-quality state and weekly rows built from completed daily bars", async () => {
+    const t: Technical = {
+      ...technical,
+      data_quality: {
+        state: "degraded", bars: 900,
+        issues: [
+          { code: "stale", severity: "degrade", message: "data is 2 expected bar(s) behind", count: 0, examples: [] },
+          { code: "reference_quotes", severity: "info", message: "reference quotes, not executable prices", count: 0, examples: [] },
+        ],
+      },
+    };
+    const m: Mtf = { ...mtf, timeframes: [...mtf.timeframes,
+      { timeframe: "1w", derived_from: "1d", trend: technical.trend, bars: 120, freshness: "fresh" }] };
+    mockFetch((url) => {
+      if (url.startsWith("/api/health")) return [200, healthy];
+      if (url.endsWith("/capabilities")) return [200, cryptoCaps];
+      if (url.includes("/analysis/technical")) return [200, t];
+      if (url.includes("/analysis/mtf")) return [200, m];
+      if (url.includes("/bars")) return [200, series()];
+      if (url.startsWith("/api/instruments/7")) return [200, inst];
+      return [404, { detail: "Not found" }];
+    });
+    renderWithProviders(<App />, "/instruments/7");
+    expect(await screen.findByText("degraded")).toBeInTheDocument();
+    expect(screen.getByText(/data is 2 expected bar\(s\) behind/)).toBeInTheDocument();
+    expect(screen.getByText("notes (1)")).toBeInTheDocument();
+    expect(screen.getByText(/1w: uptrend \(120 bars\s*, from completed 1d bars\)/)).toBeInTheDocument();
+  });
+
   it("contains a malformed analysis response instead of crashing the page", async () => {
     mockFetch((url) => {
       if (url.startsWith("/api/health")) return [200, healthy];

@@ -338,6 +338,10 @@ def technical_pack(session: Session, inst: Instrument) -> EvidencePack:
         ls = load_series(session, inst, tf, adjusted=_adjust(inst, tf))
         r = technical_report(session, ls, window=50)
         src, at = f"calc:technical {tf.value}", r.get("as_of")
+        dq = r["data_quality"]
+        detail = "; ".join(i["message"] for i in dq["issues"] if i["severity"] != "info")
+        pack.add("T", f"[{tf.value}] data quality: {dq['state'].upper()}"
+                 + (f" ({detail})" if detail else ""), src, at)  # fmt: skip
         if not r.get("indicators"):
             pack.missing.append(f"{tf.value}: not enough bars for indicators ({r['bars_used']}).")
             continue

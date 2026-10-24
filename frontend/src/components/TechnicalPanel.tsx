@@ -1,5 +1,5 @@
 import { Card, CardTitle } from "@/components/ui/card";
-import type { Mtf, StateOut, Technical } from "@/lib/api";
+import type { DataQuality, Mtf, StateOut, Technical } from "@/lib/api";
 import { fmtNum } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
@@ -34,6 +34,38 @@ function StateBox({ title, s }: { title: string; s: StateOut | null }) {
   );
 }
 
+const QUALITY_TONE: Record<DataQuality["state"], string> = {
+  valid: "text-ok",
+  degraded: "text-warn",
+  insufficient: "text-warn",
+  invalid: "text-bad",
+};
+
+function QualityLine({ q }: { q: DataQuality }) {
+  const flagged = q.issues.filter((i) => i.severity !== "info");
+  const info = q.issues.filter((i) => i.severity === "info");
+  return (
+    <div className="text-xs">
+      <span className="text-muted-foreground">Data quality: </span>
+      <span className={cn("font-medium", QUALITY_TONE[q.state])}>{q.state}</span>
+      {flagged.length > 0 && <span className="text-warn"> · {flagged.map((i) => i.message).join("; ")}</span>}
+      {info.length > 0 && (
+        <details className="text-muted-foreground">
+          <summary className="cursor-pointer">notes ({info.length})</summary>
+          <ul className="list-disc ps-4">
+            {info.map((i) => (
+              <li key={i.code}>
+                {i.message}
+                {i.count > 0 && ` (${i.count})`}
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+    </div>
+  );
+}
+
 /** Deterministic technical summary: conclusions first, numbers and evidence on demand. */
 export function TechnicalPanel({ t, mtf, scale }: { t: Technical; mtf?: Mtf; scale: number }) {
   const px = (v: number | null | undefined) => fmtNum(v == null ? v : v / scale);
@@ -47,6 +79,8 @@ export function TechnicalPanel({ t, mtf, scale }: { t: Technical; mtf?: Mtf; sca
           {t.adjusted ? " · adjusted" : ""} · calculated, not predicted
         </span>
       </div>
+
+      {t.data_quality && <QualityLine q={t.data_quality} />}
 
       {t.warnings.length > 0 && (
         <ul className="space-y-1 text-xs text-warn">
@@ -70,7 +104,8 @@ export function TechnicalPanel({ t, mtf, scale }: { t: Technical; mtf?: Mtf; sca
                 <ul className="text-xs text-muted-foreground">
                   {mtf.timeframes.map((r) => (
                     <li key={r.timeframe}>
-                      {r.timeframe}: {r.trend?.label ?? "no data"} ({r.bars} bars, {r.freshness})
+                      {r.timeframe}: {r.trend?.label ?? "no data"} ({r.bars} bars
+                      {r.derived_from ? `, from completed ${r.derived_from} bars` : `, ${r.freshness}`})
                     </li>
                   ))}
                 </ul>

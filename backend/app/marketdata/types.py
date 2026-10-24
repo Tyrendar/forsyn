@@ -33,6 +33,10 @@ class InstrumentSpec:
     name_fa: str | None = None  # Persian name (Iranian venues)
     exchange: str | None = None  # listing exchange when the venue is a data vendor
     calendar: str | None = None  # trading calendar code, when known
+    price_unit: str | None = None  # e.g. "IRR per share"; None = unknown
+    volume_unit: str | None = None  # e.g. "shares", "BTC", "contracts"
+    tick_size: float | None = None
+    lot_size: float | None = None
 
 
 @dataclass(frozen=True, slots=True)

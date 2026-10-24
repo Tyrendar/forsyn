@@ -90,6 +90,11 @@ class Instrument(TimestampMixin, Base):
     exchange: Mapped[str | None] = mapped_column(String(64))  # listing exchange, if not the venue
     # Trading calendar for session markets; overrides the venue's (e.g. per Yahoo exchange).
     calendar: Mapped[str | None] = mapped_column(String(16))
+    # Units as delivered by the source, e.g. "IRR per share", "USDT per BTC"; None = unknown.
+    price_unit: Mapped[str | None] = mapped_column(String(48))
+    volume_unit: Mapped[str | None] = mapped_column(String(48))
+    tick_size: Mapped[float | None] = mapped_column(Double)  # minimum price increment
+    lot_size: Mapped[float | None] = mapped_column(Double)  # minimum quantity increment
     # Normalized symbol + names (Persian letters unified, ZWNJ removed) for search.
     search_text: Mapped[str] = mapped_column(String(600), default="", server_default="")
 

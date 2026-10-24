@@ -52,7 +52,8 @@ def sync_instruments(
             symbol=s.symbol, name=s.name, name_fa=s.name_fa, asset_class=s.asset_class,
             instrument_type=s.instrument_type, base_currency=s.base_currency,
             quote_currency=s.quote_currency, is_active=s.active, isin=s.isin,
-            exchange=s.exchange, calendar=s.calendar,
+            exchange=s.exchange, calendar=s.calendar, price_unit=s.price_unit,
+            volume_unit=s.volume_unit, tick_size=s.tick_size, lot_size=s.lot_size,
         )  # fmt: skip
         inst = existing.get(s.external_id)
         if inst is None:

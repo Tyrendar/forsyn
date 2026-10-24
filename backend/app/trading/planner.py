@@ -59,6 +59,7 @@ def market_view(db: Session, inst: Instrument) -> dict:
         "locked_last": bool(last is not None and last["high"] == last["low"]),
         "bars": len(df),
         "warnings": rep["warnings"],
+        "data_quality": rep["data_quality"],
     }
 
 

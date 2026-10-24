@@ -10,6 +10,9 @@ import numpy as np
 import pandas as pd
 
 from app.analysis import indicators as ind
+from app.analysis.config import TechnicalConfig
+
+_DEFAULT = TechnicalConfig()
 
 
 def pivots(high: pd.Series, low: pd.Series, k: int = 5) -> tuple[pd.Series, pd.Series]:
@@ -102,10 +105,11 @@ class State:
     evidence: list[str] = field(default_factory=list)
 
 
-def trend_state(df: pd.DataFrame) -> State:
+def trend_state(df: pd.DataFrame, cfg: TechnicalConfig = _DEFAULT) -> State:
     c = df["close"]
-    if len(c) < 60:
-        return State("insufficient data", None, [f"only {len(c)} bars; need at least 60"])
+    if len(c) < cfg.trend_min_bars:
+        return State("insufficient data", None,
+                     [f"only {len(c)} bars; need at least {cfg.trend_min_bars}"])  # fmt: skip
     s50, s200 = ind.sma(c, 50), ind.sma(c, 200)
     a = ind.adx(df["high"], df["low"], c)
     last, m50 = float(c.iloc[-1]), float(s50.iloc[-1])
@@ -121,15 +125,16 @@ def trend_state(df: pd.DataFrame) -> State:
         score += 1 if m50 > m200 else -1
     else:
         ev.append("SMA200 unavailable (fewer than 200 bars)")
-    strength = "weak" if adx_v < 20 else "developing" if adx_v < 25 else "strong"
-    if adx_v < 20 or abs(score) <= 1:
+    strength = "weak" if adx_v < cfg.adx_weak else (
+        "developing" if adx_v < cfg.adx_strong else "strong")  # fmt: skip
+    if adx_v < cfg.adx_weak or abs(score) <= 1:
         label = "range / no clear trend"
     else:
         label = "uptrend" if score > 0 else "downtrend"
     return State(label, strength, ev)
 
 
-def momentum_state(df: pd.DataFrame) -> State:
+def momentum_state(df: pd.DataFrame, cfg: TechnicalConfig = _DEFAULT) -> State:
     c = df["close"]
     r, m, rc = ind.rsi(c), ind.macd(c), ind.roc(c, 10)
     if not np.isfinite(r.iloc[-1]) or not np.isfinite(m["hist"].iloc[-1]):
@@ -141,7 +146,10 @@ def momentum_state(df: pd.DataFrame) -> State:
           f"MACD histogram {float(hist.iloc[-1]):+.4g}"
           + (f" (sign changed {since} bar(s) ago)" if since is not None else ""),
           f"ROC(10) {float(rc.iloc[-1]):+.2f}%"]  # fmt: skip
-    zone = "overbought" if rv >= 70 else "oversold" if rv <= 30 else None
+    zone = (
+        "overbought" if rv >= cfg.rsi_overbought else "oversold" if rv <= cfg.rsi_oversold
+        else None
+    )  # fmt: skip
     direction = "positive" if hist.iloc[-1] > 0 and rc.iloc[-1] > 0 else (
         "negative" if hist.iloc[-1] < 0 and rc.iloc[-1] < 0 else "mixed")  # fmt: skip
     return State(f"{direction}" + (f", {zone}" if zone else ""), None, ev)

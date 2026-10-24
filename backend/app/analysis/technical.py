@@ -10,6 +10,11 @@ from sqlalchemy.orm import Session, joinedload
 
 from app.analysis import indicators as ind
 from app.analysis import structure as st
+from app.analysis.config import TechnicalConfig, current
+from app.analysis.data_quality import assess
+from app.analysis.findings import Finding, ModuleResult, Point, iso
+from app.analysis.markets import rules_for
+from app.analysis.resample import resample
 from app.marketdata import registry
 from app.marketdata.series import LoadedSeries, adjustment_mode, load_series
 from app.marketdata.types import Timeframe
@@ -69,23 +74,55 @@ def annualization(ls: LoadedSeries, df: pd.DataFrame) -> float | None:
     return None
 
 
+def breakout_findings(
+    df: pd.DataFrame, tf: str, cfg: TechnicalConfig, quality: str
+) -> list[Finding]:
+    n, k = cfg.breakout_n, cfg.breakout_confirm
+    pos = {t: i for i, t in enumerate(df.index)}
+    out = []
+    for b in st.breakouts(df, n, k):
+        up = b.direction == "up"
+        i = pos[b.ts]
+        out.append(Finding(
+            module="breakout", name=f"{n}-bar range breakout {b.direction}", kind="rule",
+            timeframe=tf,
+            status={"confirmed": "confirmed", "failed": "failed"}.get(b.status, "provisional"),
+            method=f"close beyond the prior {n}-bar {'high' if up else 'low'}; confirmed when the "
+            f"next {k} closes stay beyond it, failed when one closes back inside",
+            detected_at=iso(b.ts),
+            confirmed_at=iso(df.index[i + k]) if b.status == "confirmed" else None,
+            direction="bullish" if up else "bearish",
+            points=[Point(iso(b.ts), b.level, "prior range " + ("high" if up else "low"))],
+            invalidation=f"a close back {'below' if up else 'above'} {b.level:.6g}",
+            invalidation_price=b.level, data_quality=quality,
+        ))  # fmt: skip
+    return out
+
+
 def technical_report(
-    session: Session, ls: LoadedSeries, window: int = 500, now: datetime | None = None
-) -> dict:
+    session: Session, ls: LoadedSeries, window: int = 500, now: datetime | None = None,
+    cfg: TechnicalConfig | None = None,
+) -> dict:  # fmt: skip
     now = now or datetime.now(UTC)
+    cfg = cfg or current()
     df = ls.frame()
     inst, tf = ls.instrument, ls.timeframe
+    rules = rules_for(inst)
+    dq = assess(ls, rules, cfg, df)
     warnings: list[str] = []
     base = {
         "instrument_id": inst.id, "timeframe": tf.value, "adjusted": ls.adjusted,
         "as_of": None, "bars_used": len(df), "freshness": ls.freshness,
-        "source_notes": ls.notes, "warnings": warnings,
+        "source_notes": ls.notes, "warnings": warnings, "data_quality": dq.to_dict(),
+        "market": rules.to_dict(), "methodology": cfg.methodology(),
     }  # fmt: skip
-    if len(df) < 30:
-        warnings.append(f"Only {len(df)} bars stored; at least 30 are needed for any indicator.")
+    if len(df) < cfg.min_bars:
+        warnings.append(
+            f"Only {len(df)} bars stored; at least {cfg.min_bars} are needed for any indicator."
+        )
         return {**base, "indicators": [], "trend": None, "momentum": None, "volatility": None,
                 "volume": None, "levels": [], "breakouts": [], "relative_strength": None,
-                "liquidity": None, "overlays": {}}  # fmt: skip
+                "liquidity": None, "overlays": {}, "modules": []}  # fmt: skip
 
     h, lo, c, v = df["high"], df["low"], df["close"], df["volume"]
     s20, s50, s200 = ind.sma(c, 20), ind.sma(c, 50), ind.sma(c, 200)
@@ -152,8 +189,10 @@ def technical_report(
     if adjust_mode and not ls.adjusted:
         warnings.append("Unadjusted prices: corporate actions create artificial jumps.")
 
-    # Liquidity (traded value in quote currency where derivable).
-    turnover = df["turnover"].where(df["turnover"].notna(), c * v)
+    # Liquidity (traded value in quote currency where derivable). Traded value uses the prices
+    # that actually traded, never back-adjusted ones.
+    raw_close = pd.Series([b.close for b in ls.rows], index=df.index, dtype="float64")
+    turnover = df["turnover"].where(df["turnover"].notna(), raw_close * v)
     t20 = turnover.iloc[-20:]
     liquidity = None
     if t20.notna().all():
@@ -190,8 +229,8 @@ def technical_report(
         "as_of": df.index[-1].isoformat(),
         "last_close": last_c,
         "indicators": indicators,
-        "trend": asdict(st.trend_state(df)),
-        "momentum": asdict(st.momentum_state(df)),
+        "trend": asdict(st.trend_state(df, cfg)),
+        "momentum": asdict(st.momentum_state(df, cfg)),
         "volatility": {
             "atr14": _num(atr_last),
             "atr_pct": _num(atr_last / last_c * 100) if last_c else None,
@@ -200,16 +239,48 @@ def technical_report(
             "periods_per_year": ppy,
         },  # fmt: skip
         "volume": vol_block,
-        "levels": [dump(lv) for lv in st.support_resistance(df, atr_last)],
-        "breakouts": [dump(b) for b in st.breakouts(df)],
+        "levels": [
+            dump(lv)
+            for lv in st.support_resistance(
+                df, atr_last, cfg.pivot_k, cfg.level_lookback, cfg.level_tol_atr, cfg.max_levels
+            )
+        ],
+        "breakouts": [dump(b) for b in st.breakouts(df, cfg.breakout_n, cfg.breakout_confirm)],
+        "modules": [
+            ModuleResult(
+                "breakout",
+                "available",
+                None,
+                breakout_findings(df, tf.value, cfg, dq.state),
+            ).to_dict()
+        ],  # fmt: skip
         "relative_strength": rs,
         "liquidity": liquidity,
         "overlays": overlays,
     }
 
 
-def multi_timeframe(session: Session, inst: Instrument, timeframes: list[Timeframe]) -> dict:
-    """Trend state per timeframe that has stored bars; agreement is reported, not forced."""
+def _derived_rows(
+    df: pd.DataFrame, freshness: str, week_anchor: str, now: datetime, cfg: TechnicalConfig
+) -> list[dict]:
+    rows = []
+    for period in ("1w", "1mo"):
+        agg = resample(df, period, now, week_anchor)
+        has = len(agg) > 0
+        rows.append({"timeframe": period, "derived_from": "1d", "bars": len(agg),
+                     "freshness": freshness,
+                     "trend": asdict(st.trend_state(agg, cfg)) if has else None,
+                     "momentum": asdict(st.momentum_state(agg, cfg)) if has else None})  # fmt: skip
+    return rows
+
+
+def multi_timeframe(
+    session: Session, inst: Instrument, timeframes: list[Timeframe], now: datetime | None = None,
+    cfg: TechnicalConfig | None = None,
+) -> dict:  # fmt: skip
+    """Trend state per timeframe that has stored bars; agreement is reported, not forced.
+    Weekly and monthly rows are built from daily bars (completed periods only)."""
+    now, cfg = now or datetime.now(UTC), cfg or current()
     rows = []
     for tf in timeframes:
         adjusted = (
@@ -222,15 +293,19 @@ def multi_timeframe(session: Session, inst: Instrument, timeframes: list[Timefra
                          "bars": 0, "freshness": ls.freshness})  # fmt: skip
             continue
         df = ls.frame()
-        rows.append({"timeframe": tf.value, "trend": asdict(st.trend_state(df)),
-                     "momentum": asdict(st.momentum_state(df)), "bars": len(df),
+        rows.append({"timeframe": tf.value, "trend": asdict(st.trend_state(df, cfg)),
+                     "momentum": asdict(st.momentum_state(df, cfg)), "bars": len(df),
                      "freshness": ls.freshness})  # fmt: skip
-    labels = {r["trend"]["label"] for r in rows if r["trend"]}
+        if tf == Timeframe.D1:
+            anchor = rules_for(inst).week_anchor
+            rows += _derived_rows(df, ls.freshness, anchor, now, cfg)
+    known = [r for r in rows if r["trend"] and r["trend"]["label"] != "insufficient data"]
+    labels = {r["trend"]["label"] for r in known}
     if not labels:
         agreement = "no data"
     elif len(labels) == 1:
         agreement = f"aligned: {labels.pop()}"
     else:
         agreement = "mixed: " + ", ".join(f"{r['timeframe']} {r['trend']['label']}"
-                                          for r in rows if r["trend"])  # fmt: skip
+                                          for r in known)  # fmt: skip
     return {"instrument_id": inst.id, "timeframes": rows, "agreement": agreement}

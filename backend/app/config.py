@@ -59,6 +59,8 @@ class Settings(BaseSettings):
     # Local Kronos forecast analyst (needs the optional `forecast` extra: torch etc.).
     forecast_enabled: bool = Field(True, alias="FORSYN_FORECAST_ENABLED")
     forecast_model: str = Field("NeoQuasar/Kronos-small", alias="FORSYN_FORECAST_MODEL")
+    # Technical-analysis thresholds (JSON object; see app/analysis/config.py).
+    technical_config: dict = Field({}, alias="FORSYN_TECHNICAL_CONFIG")
 
 
 @lru_cache

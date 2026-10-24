@@ -57,6 +57,14 @@ def evaluate(db: Session, inst: Instrument, plan: dict, s: RiskSettings,
     target = plan["targets"][0]["price"]
 
     g.add("data freshness", mv["freshness"] == "fresh", f"Daily data is {mv['freshness']}.")
+    dq = mv["data_quality"]
+    issues = "; ".join(i["message"] for i in dq["issues"] if i["severity"] != "info")
+    g.add(
+        "data quality",
+        dq["state"] == "valid",
+        f"Daily data quality: {dq['state']}" + (f" ({issues})." if issues else "."),
+        "veto" if dq["state"] in ("invalid", "insufficient") else "warn",
+    )
     g.add(
         "plan uses latest data",
         plan.get("as_of") == mv["last_ts"],

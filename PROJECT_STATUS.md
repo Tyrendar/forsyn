@@ -1160,6 +1160,128 @@ In tests a deterministic fake model stands in for Kronos.
 - PyTorch is installed without `sympy`/`networkx`/`fsspec`, which PyPI's blocked host would
   supply. Inference doesn't need them; torch.compile and some advanced features would.
 
+## Technical analyst upgrade (started 2026-10-24)
+
+Goal: complete the technical analyst for TSE/IFB, international stocks/ETFs, FX, metals and
+crypto without rebuilding it. Indicators, detections and setups stay deterministic; the LLM only
+interprets them. Plan, approved 2026-10-24, with defaults: no live snapshots; breadth
+unavailable.
+
+| Milestone | Scope |
+|---|---|
+| TA-1 | Foundation: data-quality states, market rules, units, weekly/monthly bars, findings schema, config |
+| TA-2 | Core indicators, market structure, S/R zones, regime, multi-timeframe matrix |
+| TA-3 | Volume indicators, VWAP / anchored VWAP, approximate volume profile, liquidity; order flow UNAVAILABLE |
+| TA-4 | Candlestick and chart patterns, gaps, Fibonacci, divergence |
+| TA-5 | Elliott Wave candidates, cycles, relative strength extensions, advanced volatility |
+| TA-6 | Setups and signal-family evaluation (event study, costs, walk-forward, CIs, multiple testing); confluence by family |
+| TA-7 | Agent / API / UI integration, bounded evidence digest, docs, before/after feature matrix |
+
+**Initial audit (2026-10-24)**
+- Already implemented and tested:
+  - OHLC validation, duplicates, incomplete candles, calendar gaps, freshness;
+  - corporate-action adjustment (TSE inferred, Yahoo dividends), provenance;
+  - SMA/EMA/RSI/MACD/ADX/ATR/Bollinger/ROC/OBV/relative volume, with no-look-ahead tests;
+  - confirmed pivots, pivot-cluster levels, close-confirmed range breakouts;
+  - trend/momentum states, relative strength, beta, locked sessions;
+  - EWMA/GARCH, return distribution, tail risk;
+  - backtests (walk-forward, costs, deflated Sharpe), planner + risk gate.
+- Missing: everything else in the request, notably weekly/monthly bars, patterns, Fibonacci,
+  Elliott Wave, VWAP, volume profile, cycles, divergence, a confluence layer and signal-family
+  validation.
+- Not available from any current source: bid/ask, order book, trade-level data, price-limit
+  bands, sectors, market cap.
+- Defect: traded value from adjusted close × raw volume (fixed in TA-1).
+
+### TA-1: Foundation (2026-10-24)
+
+**Built**
+- `app/analysis/config.py`: `TechnicalConfig`, validated, with thresholds that were hardcoded.
+  - Defaults reproduce earlier behaviour exactly.
+  - Overrides via `FORSYN_TECHNICAL_CONFIG`; unknown keys fail.
+  - `CALC_VERSION` and config hash in every report (`methodology`).
+- `app/analysis/data_quality.py`: one state per series (valid / degraded / insufficient /
+  invalid) plus coded issues with examples. Checks cover:
+  - ordering, OHLC, history and warm-up;
+  - stale data and refresh errors;
+  - missing bars and uncertain adjustments, judged over the last 250 bars;
+  - robust-z price spikes (trailing window, no look-ahead) and bad ticks (labelled
+    retrospective);
+  - volume spikes, zero volume, missing volume where expected;
+  - stale identical bars; locked vs single-price bars;
+  - unadjusted jumps, back-adjusted-not-executable, reference quotes, unknown units.
+- `app/analysis/markets.py`: `MarketRules` per instrument, derived from metadata (no
+  per-company rules). It covers 24/7 vs session, week anchor (Sat-Fri for Tehran), executable vs
+  reference, volume availability, shortability, price-limit handling, FX pip, units.
+- Units: `instruments.price_unit / volume_unit / tick_size / lot_size` (migration `0013`),
+  filled at sync:
+  - TSETMC: IRR per share/right/unit;
+  - CCXT: price unit, spot volume in base, tick/lot from precision; derivative volume unit
+    left unknown;
+  - Yahoo: per share, quote per base for FX, USD per troy ounce for metal futures;
+  - TGJU: per USD / coin / gram / ounce.
+
+  Existing instruments get units on their next instrument sync.
+- `app/analysis/resample.py`: weekly / monthly bars from daily bars, **completed periods only**,
+  with the market's week, volume summed only when complete, and a bar count per period. The MTF
+  endpoint now adds `1w` and `1mo` rows; agreement ignores timeframes with insufficient data.
+- `app/analysis/findings.py`: shared `Finding` and `ModuleResult` schema:
+  - kind: observation / rule / interpretation / validated;
+  - status: provisional / confirmed / failed / retrospective;
+  - timestamps, points, method, invalidation, data quality.
+
+  Range breakouts are emitted in it (`modules`), alongside the unchanged legacy fields.
+- Wired in:
+  - technical report fields `data_quality`, `market`, `methodology`, `modules`;
+  - a `[tf] data quality` T-item for the technical analyst;
+  - risk gate check "data quality": veto when invalid / insufficient, warn when degraded;
+  - UI quality line and derived weekly/monthly rows.
+- Fix: traded value now uses unadjusted closes.
+
+**Real data (dev DB, 2026-10-24)**
+- Foolad: degraded. 117 of the last 250 trading days are missing (suspension), and 2
+  possible corporate actions across missing sessions were not applied.
+- BTC/USDT: degraded (DB 7 days behind; not refreshed).
+- EUR/USD: degraded (8 missing days in the last 250).
+- GC=F: valid (gaps only before 2012).
+
+  The first version judged gaps over the full history, which marked every long series
+  degraded; that is why the 250-bar window exists.
+
+**Tests (executed 2026-10-24)**
+- Backend: 271 passed, 5 skipped, on both SQLite and PostgreSQL. 18 of these are new, in
+  `tests/test_ta_foundation.py`, covering:
+  - config validation;
+  - each quality state on synthetic series: constant prices, zero volume, spikes vs bad ticks,
+    no look-ahead in spike flags, corporate-action jumps, stale repeats, locked vs single-price
+    bars, missing bars recent vs old;
+  - weekly bars hand-checked; partial weeks excluded; no look-ahead under truncation; Tehran
+    weeks; monthly bars with missing volume; intraday input rejected;
+  - market rules and units for 7 market types and the adapters;
+  - findings vs legacy breakouts;
+  - derived MTF rows;
+  - the traded-value fix;
+  - risk-gate veto / warn.
+- A first PostgreSQL run overlapped with the SQLite run and gave 6 PermissionError setup errors
+  in `test_agents.py`. They passed alone, and the full suite passed when re-run alone.
+- Frontend: 35 passed (1 new); `tsc` clean; build OK; ruff clean.
+
+**Limitations**
+- Price-limit bands, tick size for TSE/Yahoo and holiday calendars beyond the reference-series
+  calendars are not available without new data sources.
+- Spike thresholds are heuristics, not calibrated; spikes are flagged, never removed.
+- The derived weekly/monthly rows report trend and momentum only; other modules per timeframe
+  come in TA-2.
+
+**Next: TA-2, core indicators and structure.** Acceptance criteria:
+- the missing trend, momentum and volatility indicators, each hand-checked and cross-checked
+  against `ta` where it has them;
+- no-look-ahead tests on every new series;
+- provisional vs confirmed pivots, HH/HL/LH/LL, BOS/CHOCH;
+- S/R zones with breaks, retests and invalidation;
+- a configurable regime classifier;
+- a multi-timeframe matrix with countertrend reporting.
+
 ## Next step
 
 All 12 milestones are complete. Possible follow-ups:

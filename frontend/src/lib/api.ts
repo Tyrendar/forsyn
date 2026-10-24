@@ -165,8 +165,24 @@ export interface StateOut {
   evidence: string[];
 }
 
+export interface DataQualityIssue {
+  code: string;
+  severity: "info" | "degrade" | "insufficient" | "invalid";
+  message: string;
+  count: number;
+  examples: string[];
+}
+
+export interface DataQuality {
+  state: "valid" | "degraded" | "insufficient" | "invalid";
+  bars: number;
+  issues: DataQualityIssue[];
+}
+
 export interface Technical {
   instrument_id: number;
+  data_quality?: DataQuality;
+  methodology?: { calc_version: string; config_hash: string };
   timeframe: Timeframe;
   adjusted: boolean;
   as_of: string | null;
@@ -205,7 +221,13 @@ export interface Technical {
 
 export interface Mtf {
   agreement: string;
-  timeframes: { timeframe: Timeframe; trend: StateOut | null; bars: number; freshness: string }[];
+  timeframes: {
+    timeframe: Timeframe | "1w" | "1mo";
+    derived_from?: string;
+    trend: StateOut | null;
+    bars: number;
+    freshness: string;
+  }[];
 }
 
 export interface CostsIn {

@@ -25,19 +25,20 @@ from app.models import AssetClass, InstrumentType
 BASE = "https://api.tgju.org/v1/market/indicator/summary-table-data"
 CALENDAR = "TGJU"  # days TGJU published the free-market USD rate
 FX, METAL = AssetClass.FOREX, AssetClass.METAL
-# key -> (symbol, name, Persian name, asset class, base, quote, calendar)
+# key -> (symbol, name, Persian name, asset class, base, quote, calendar, price unit)
 SERIES = {
     "price_dollar_rl": ("USD/IRR", "US dollar, Tehran free market (TGJU reference)",
-                        "دلار آزاد", FX, "USD", "IRR", CALENDAR),
+                        "دلار آزاد", FX, "USD", "IRR", CALENDAR, "IRR per USD"),
     "price_eur": ("EUR/IRR", "Euro, Tehran free market (TGJU reference)",
-                  "یورو آزاد", FX, "EUR", "IRR", CALENDAR),
+                  "یورو آزاد", FX, "EUR", "IRR", CALENDAR, "IRR per EUR"),
     "sekee": ("SEKEH-EMAMI", "Emami gold coin, Tehran market (TGJU reference)",
-              "سکه امامی", METAL, None, "IRR", CALENDAR),
+              "سکه امامی", METAL, None, "IRR", CALENDAR, "IRR per coin"),
     "geram18": ("GOLD18-GRAM", "18k gold per gram, Tehran market (TGJU reference)",
-                "طلای ۱۸ عیار (گرم)", METAL, None, "IRR", CALENDAR),
+                "طلای ۱۸ عیار (گرم)", METAL, None, "IRR", CALENDAR,
+                "IRR per gram (18k)"),
     # Global series: its publication days differ from Tehran's, so no calendar (freshness unknown).
     "ons": ("XAU/USD-REF", "Gold ounce, global spot reference (TGJU aggregate)",
-            "انس طلا", METAL, "XAU", "USD", None),
+            "انس طلا", METAL, "XAU", "USD", None, "USD per troy ounce"),
 }  # fmt: skip
 
 
@@ -86,9 +87,9 @@ class TgjuAdapter(MarketDataAdapter):
             InstrumentSpec(
                 external_id=key, symbol=sym, name=name, asset_class=asset,
                 instrument_type=InstrumentType.SPOT, base_currency=base, quote_currency=quote,
-                active=True, name_fa=fa, calendar=cal,
+                active=True, name_fa=fa, calendar=cal, price_unit=unit,
             )
-            for key, (sym, name, fa, asset, base, quote, cal) in SERIES.items()
+            for key, (sym, name, fa, asset, base, quote, cal, unit) in SERIES.items()
         ]  # fmt: skip
 
     def fetch_bars(
