@@ -18,8 +18,9 @@ import pandas as pd
 PERIODS = {"1w": None, "1mo": "M"}  # "1w" uses the market's weekly anchor
 
 
-def _strict_sum(x: pd.Series) -> float:
-    return float(x.sum()) if x.notna().all() and len(x) else np.nan
+def _strict_sum(g, col: str) -> pd.Series:
+    """Sum per period, NaN unless every daily value in the period is known."""
+    return g[col].sum(min_count=1).where(g[col].count() == g[col].size())
 
 
 def resample(df: pd.DataFrame, period: str, now: datetime, week_anchor: str = "W-SUN"):
@@ -40,8 +41,8 @@ def resample(df: pd.DataFrame, period: str, now: datetime, week_anchor: str = "W
             "high": g["high"].max(),
             "low": g["low"].min(),
             "close": g["close"].last(),
-            "volume": g["volume"].agg(_strict_sum),
-            "turnover": g["turnover"].agg(_strict_sum) if "turnover" in df else np.nan,
+            "volume": _strict_sum(g, "volume"),
+            "turnover": _strict_sum(g, "turnover") if "turnover" in df else np.nan,
             "bars": g["close"].size(),
             "first_ts": g["_ts"].first(),
             "last_ts": g["_ts"].last(),

@@ -1,5 +1,13 @@
 import { Card, CardTitle } from "@/components/ui/card";
-import type { DataQuality, Mtf, StateOut, Technical } from "@/lib/api";
+import type {
+  DataQuality,
+  Mtf,
+  RegimeOut,
+  StateOut,
+  StructureOut,
+  Technical,
+  Zone,
+} from "@/lib/api";
 import { fmtNum } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
@@ -66,6 +74,65 @@ function QualityLine({ q }: { q: DataQuality }) {
   );
 }
 
+function regimeTone(trend: string) {
+  if (trend.endsWith(" up")) return "text-ok";
+  if (trend.endsWith(" down")) return "text-bad";
+  return "text-warn";
+}
+
+function RegimeBox({ g }: { g: RegimeOut }) {
+  return (
+    <div>
+      <div className="text-xs text-muted-foreground">Regime (rule labels, not probabilities)</div>
+      <div className={cn("font-medium", regimeTone(g.trend))}>
+        {g.trend} · volatility {g.volatility}
+      </div>
+      <div className="text-xs text-muted-foreground">
+        returns: {g.serial_dependence}
+        {g.noise ? " · noisy" : ""} · {g.liquidity}
+        {g.transition &&
+          ` · changed from ${g.transition.from} on ${g.transition.last_change.slice(0, 10)}`}
+      </div>
+    </div>
+  );
+}
+
+function StructureBox({ s, px }: { s: StructureOut; px: (v: number) => string }) {
+  const brk = s.breaks.at(-1);
+  return (
+    <div>
+      <div className="text-xs text-muted-foreground">
+        Structure (confirmed swings, k={s.pivot_k})
+      </div>
+      <div className="font-medium">{s.state}</div>
+      <div className="num text-xs text-muted-foreground">
+        {brk
+          ? `last ${brk.event} ${brk.direction} through ${px(brk.level)} (${brk.ts.slice(0, 10)})`
+          : "no structure break yet"}
+        {s.provisional.map((w) => ` · provisional ${w.kind} ${px(w.price)} (unconfirmed)`).join("")}
+      </div>
+    </div>
+  );
+}
+
+const SIDE_TONE = { support: "text-ok", resistance: "text-bad", inside: "text-warn" } as const;
+
+function ZoneList({ zones, px }: { zones: Zone[]; px: (v: number) => string }) {
+  return (
+    <ul className="num space-y-0.5 text-xs">
+      {[...zones].reverse().map((z) => (
+        <li key={`${z.low}-${z.high}`} className={SIDE_TONE[z.side]}>
+          {z.side} {px(z.low)}–{px(z.high)} ({z.distance_atr > 0 ? "+" : ""}
+          {z.distance_atr.toFixed(1)} ATR) · {z.independent_families}{" "}
+          {z.independent_families === 1 ? "family" : "families"} · {z.touches} touches · retests{" "}
+          {z.retests_held}/{z.retests_held + z.retests_failed} held
+          <span className="text-muted-foreground"> · {z.sources.slice(0, 3).join(", ")}</span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 /** Deterministic technical summary: conclusions first, numbers and evidence on demand. */
 export function TechnicalPanel({ t, mtf, scale }: { t: Technical; mtf?: Mtf; scale: number }) {
   const px = (v: number | null | undefined) => fmtNum(v == null ? v : v / scale);
@@ -106,12 +173,39 @@ export function TechnicalPanel({ t, mtf, scale }: { t: Technical; mtf?: Mtf; sca
                     <li key={r.timeframe}>
                       {r.timeframe}: {r.trend?.label ?? "no data"} ({r.bars} bars
                       {r.derived_from ? `, from completed ${r.derived_from} bars` : `, ${r.freshness}`})
+                      {r.structure?.bias_from_breaks && ` · structure ${r.structure.bias_from_breaks}`}
                     </li>
                   ))}
                 </ul>
               )}
+              {mtf?.alignment &&
+                (mtf.alignment.countertrend.length > 0 || mtf.alignment.conflicts.length > 0) && (
+                  <div className="text-xs text-warn">
+                    {mtf.alignment.countertrend.length > 0 &&
+                      `countertrend vs ${mtf.alignment.dominant?.timeframe}: ${mtf.alignment.countertrend.join(", ")}`}
+                    {mtf.alignment.conflicts.map((c) => (
+                      <div key={c}>{c}</div>
+                    ))}
+                  </div>
+                )}
             </div>
           </div>
+
+          {(t.regime || t.structure) && (
+            <div className="grid gap-4 text-sm sm:grid-cols-2">
+              {t.regime && <RegimeBox g={t.regime} />}
+              {t.structure && <StructureBox s={t.structure} px={px} />}
+            </div>
+          )}
+
+          {t.zones && t.zones.length > 0 && (
+            <div className="text-sm">
+              <div className="text-xs text-muted-foreground">
+                Support / resistance zones (sources merged; correlated sources count as one family)
+              </div>
+              <ZoneList zones={t.zones} px={px} />
+            </div>
+          )}
 
           <div className="grid gap-4 text-sm sm:grid-cols-3">
             <div>
@@ -156,6 +250,7 @@ export function TechnicalPanel({ t, mtf, scale }: { t: Technical; mtf?: Mtf; sca
           </div>
 
           <div className="grid gap-4 text-sm sm:grid-cols-2">
+            {!t.zones?.length && (
             <div>
               <div className="text-xs text-muted-foreground">Nearest support / resistance</div>
               {t.levels.length === 0 ? (
@@ -171,6 +266,7 @@ export function TechnicalPanel({ t, mtf, scale }: { t: Technical; mtf?: Mtf; sca
                 </ul>
               )}
             </div>
+            )}
             <div>
               <div className="text-xs text-muted-foreground">Recent breakouts (20-bar range)</div>
               {t.breakouts.length === 0 ? (
@@ -187,6 +283,29 @@ export function TechnicalPanel({ t, mtf, scale }: { t: Technical; mtf?: Mtf; sca
               )}
             </div>
           </div>
+
+          {t.indicator_library && t.indicator_library.length > 0 && (
+            <details className="text-xs">
+              <summary className="cursor-pointer text-muted-foreground">
+                Indicator library ({t.indicator_library.length}, by family)
+              </summary>
+              <table className="num mt-1">
+                <tbody>
+                  {t.indicator_library.map((i) => (
+                    <tr key={`${i.name}${i.params}`}>
+                      <td className="pe-4 text-muted-foreground">{i.family.replace("_", " ")}</td>
+                      <td className="pe-4">{i.name}</td>
+                      <td className="pe-4 text-muted-foreground">{i.params}</td>
+                      <td>
+                        {i.value == null ? `n/a (needs ${i.warmup} bars or data)` : fmtNum(i.value)}
+                        {i.unit}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </details>
+          )}
 
           <details className="text-xs">
             <summary className="cursor-pointer text-muted-foreground">

@@ -179,9 +179,75 @@ export interface DataQuality {
   issues: DataQualityIssue[];
 }
 
+export interface Zone {
+  low: number;
+  high: number;
+  mid: number;
+  side: "support" | "resistance" | "inside";
+  distance_atr: number;
+  distance_pct: number;
+  sources: string[];
+  families: string[];
+  independent_families: number;
+  dynamic: boolean;
+  invalidation: string;
+  touches: number;
+  last_touch: string | null;
+  reaction_atr_mean: number | null;
+  reactions_measured: number;
+  breaks_up: number;
+  breaks_down: number;
+  retests_held: number;
+  retests_failed: number;
+}
+
+export interface SwingOut {
+  ts: string;
+  kind: "high" | "low";
+  price: number;
+  status: "confirmed" | "provisional";
+  confirmed_at: string | null;
+  label: string | null;
+}
+
+export interface StructureOut {
+  pivot_k: number;
+  state: string;
+  bias_from_breaks: "bullish" | "bearish" | null;
+  swings: SwingOut[];
+  provisional: SwingOut[];
+  breaks: { ts: string; event: "BOS" | "CHOCH"; direction: "up" | "down"; level: number }[];
+  rule: string;
+}
+
+export interface RegimeOut {
+  trend: string;
+  volatility: string;
+  serial_dependence: string;
+  volatility_clustering: boolean | null;
+  noise: boolean;
+  liquidity: string;
+  transition: { from: string; to: string; last_change: string } | null;
+  features: Record<string, number | null>;
+  note: string;
+}
+
+export interface LibraryRow {
+  name: string;
+  params: string;
+  family: string;
+  warmup: number;
+  value: number | null;
+  unit: string;
+}
+
 export interface Technical {
   instrument_id: number;
   data_quality?: DataQuality;
+  structure?: StructureOut | null;
+  zones?: Zone[];
+  regime?: RegimeOut | null;
+  indicator_library?: LibraryRow[];
   methodology?: { calc_version: string; config_hash: string };
   timeframe: Timeframe;
   adjusted: boolean;
@@ -221,9 +287,18 @@ export interface Technical {
 
 export interface Mtf {
   agreement: string;
+  alignment?: {
+    directions: Record<string, string>;
+    dominant: { timeframe: string; direction: string } | null;
+    countertrend: string[];
+    conflicts: string[];
+  };
   timeframes: {
     timeframe: Timeframe | "1w" | "1mo";
     derived_from?: string;
+    direction?: string | null;
+    structure?: { state: string; bias_from_breaks: string | null } | null;
+    regime?: { trend: string; volatility: string } | null;
     trend: StateOut | null;
     bars: number;
     freshness: string;

@@ -14,7 +14,10 @@ from app.analysis.config import TechnicalConfig, current
 from app.analysis.data_quality import assess
 from app.analysis.findings import Finding, ModuleResult, Point, iso
 from app.analysis.markets import rules_for
+from app.analysis.regime import regime
 from app.analysis.resample import resample
+from app.analysis.swings import structure
+from app.analysis.zones import zones
 from app.marketdata import registry
 from app.marketdata.series import LoadedSeries, adjustment_mode, load_series
 from app.marketdata.types import Timeframe
@@ -99,6 +102,93 @@ def breakout_findings(
     return out
 
 
+# Indicator families: members of one family measure nearly the same thing and must not be
+# counted as independent confirmations of each other.
+FAMILIES = {
+    "moving_average": "price smoothers (SMA/EMA/WMA/HMA/DEMA/TEMA/VWMA/KAMA/ALMA)",
+    "trend_strength": "trend strength/direction (ADX/DI, Aroon, efficiency, regression)",
+    "trailing_stop": "trailing trend lines (Supertrend, Parabolic SAR)",
+    "channel": "channels and clouds (Ichimoku, Donchian, Keltner, regression channel)",
+    "bounded_oscillator": "range-position oscillators (RSI, Stochastic, StochRSI, Williams %R, "
+    "Ultimate, CCI, Fisher)",
+    "momentum": "momentum/rate of change (MACD, PPO, TSI, TRIX, ROC, Awesome, DPO, RVI)",
+    "volatility": "volatility estimators (ATR, realized, range-based, downside, gap)",
+}
+
+
+def indicator_library(df: pd.DataFrame) -> list[dict]:
+    """Latest value of every library indicator, with its family and warm-up length.
+    Volatility estimators are per bar (annualize with sqrt(periods per year))."""
+    o, h, lo, c, v = (df[k] for k in ("open", "high", "low", "close", "volume"))
+    rows: list[dict] = []
+
+    def add(name: str, params: str, family: str, s: pd.Series, warmup: int, unit: str = ""):
+        rows.append({"name": name, "params": params, "family": family, "warmup": warmup,
+                     "value": _num(s.iloc[-1]), "unit": unit})  # fmt: skip
+
+    for name, fn in (("WMA", ind.wma), ("HMA", ind.hma), ("DEMA", ind.dema), ("TEMA", ind.tema)):
+        add(name, "20", "moving_average", fn(c, 20), 20 if name in ("WMA", "HMA") else 60)
+    add("VWMA", "20", "moving_average", ind.vwma(c, v, 20), 20)
+    add("KAMA", "10,2,30", "moving_average", ind.kama(c), 11)
+    add("ALMA", "9,0.85,6", "moving_average", ind.alma(c), 9)
+    s50, s200 = ind.sma(c, 50), ind.sma(c, 200)
+    add("SMA50 slope", "10 bars", "moving_average", ind.slope_pct(s50, 10), 60, "%")
+    add("SMA50 vs SMA200", "separation", "moving_average", 100 * (s50 / s200 - 1), 200, "%")
+    ar = ind.aroon(h, lo, 25)
+    add("Aroon up", "25", "trend_strength", ar["up"], 26)
+    add("Aroon down", "25", "trend_strength", ar["down"], 26)
+    add("Efficiency ratio", "20", "trend_strength", ind.efficiency_ratio(c, 20), 21)
+    lr = ind.linreg(c, 50)
+    add("Regression slope", "50", "trend_strength", lr["slope_pct"], 50, "%/bar")
+    add("Regression R2", "50", "trend_strength", lr["r2"], 50)
+    sp = ind.supertrend(h, lo, c, 10, 3)
+    add("Supertrend", "10,3", "trailing_stop", sp["line"], 11)
+    add("Supertrend direction", "10,3", "trailing_stop", sp["direction"], 11)
+    add("Parabolic SAR", "0.02,0.2", "trailing_stop", ind.psar(h, lo), 2)
+    ic = ind.ichimoku(h, lo)
+    for k in ("tenkan", "kijun", "span_a", "span_b"):
+        add(f"Ichimoku {k}", "9,26,52", "channel", ic[k], 78 if k == "span_b" else 52)
+    dc = ind.donchian(h, lo, 20)
+    add("Donchian upper", "20", "channel", dc["upper"], 20)
+    add("Donchian lower", "20", "channel", dc["lower"], 20)
+    add("Donchian width", "20", "volatility", dc["width"], 20)
+    kc = ind.keltner(h, lo, c)
+    add("Keltner upper", "20,2,10", "channel", kc["upper"], 20)
+    add("Keltner lower", "20,2,10", "channel", kc["lower"], 20)
+    add("Regression channel upper", "50,2sd", "channel", lr["upper"], 50)
+    add("Regression channel lower", "50,2sd", "channel", lr["lower"], 50)
+    stc = ind.stochastic(h, lo, c, 14, 3)
+    add("Stochastic %K", "14", "bounded_oscillator", stc["k"], 14)
+    add("Stochastic %D", "14,3", "bounded_oscillator", stc["d"], 16)
+    add("StochRSI %K", "14,3,3", "bounded_oscillator", ind.stoch_rsi(c)["k"], 30)
+    add("Williams %R", "14", "bounded_oscillator", ind.williams_r(h, lo, c), 14)
+    add("Ultimate oscillator", "7,14,28", "bounded_oscillator", ind.ultimate(h, lo, c), 29)
+    add("CCI", "20", "bounded_oscillator", ind.cci(h, lo, c), 20)
+    add("Fisher transform", "9", "bounded_oscillator", ind.fisher(h, lo)["fisher"], 9)
+    add("PPO", "12,26,9", "momentum", ind.ppo(c)["ppo"], 26, "%")
+    add("TSI", "25,13", "momentum", ind.tsi(c), 38)
+    add("TRIX", "15", "momentum", ind.trix(c), 44, "%")
+    add("DPO", "20", "momentum", ind.dpo(c), 20)
+    add("RVI", "10", "momentum", ind.rvi(o, h, lo, c)["rvi"], 13)
+    add("Awesome oscillator", "5,34", "momentum", ind.awesome(h, lo), 34)
+    for name, s in (
+        ("Parkinson vol", ind.parkinson(h, lo)),
+        ("Garman-Klass vol", ind.garman_klass(o, h, lo, c)),
+        ("Rogers-Satchell vol", ind.rogers_satchell(o, h, lo, c)),
+        ("Yang-Zhang vol", ind.yang_zhang(o, h, lo, c)),
+        ("Downside vol", ind.downside_vol(c)),
+        ("Gap vol", ind.gap_vol(o, c)),
+    ):
+        add(name, "20, per bar", "volatility", s, 21)
+    add("Realized vol percentile", "20 vs 250", "volatility",
+        ind.percentile_rank(ind.realized_vol(c, 20), 250), 271)  # fmt: skip
+    jmp = ind.jumps(c)
+    rows.append({"name": "Jumps (last 20 bars)", "params": "4 x bipower sigma, 50",
+                 "family": "volatility", "warmup": 52, "unit": "",
+                 "value": float(jmp.iloc[-20:].sum()) if len(jmp) > 52 else None})  # fmt: skip
+    return rows
+
+
 def technical_report(
     session: Session, ls: LoadedSeries, window: int = 500, now: datetime | None = None,
     cfg: TechnicalConfig | None = None,
@@ -122,7 +212,8 @@ def technical_report(
         )
         return {**base, "indicators": [], "trend": None, "momentum": None, "volatility": None,
                 "volume": None, "levels": [], "breakouts": [], "relative_strength": None,
-                "liquidity": None, "overlays": {}, "modules": []}  # fmt: skip
+                "liquidity": None, "overlays": {}, "modules": [], "indicator_library": [],
+                "structure": None, "zones": [], "regime": None}  # fmt: skip
 
     h, lo, c, v = df["high"], df["low"], df["close"], df["volume"]
     s20, s50, s200 = ind.sma(c, 20), ind.sma(c, 50), ind.sma(c, 200)
@@ -217,6 +308,14 @@ def technical_report(
         for k, s in series.items()
     }
 
+    struct = structure(df, cfg.pivot_k, cfg.equal_tol_atr * atr_last, tf.value, dq.state)
+    reg = regime(df, cfg, rules, dq.state, tf.value)
+    modules = [
+        ModuleResult("breakout", "available", None, breakout_findings(df, tf.value, cfg, dq.state)),
+        ModuleResult("structure", "available", None, struct.pop("findings")),
+        ModuleResult("regime", "available", None, reg.pop("findings")),
+    ]
+
     def dump(obj) -> dict:
         d = asdict(obj)
         for key in ("ts", "first_touch", "last_touch"):
@@ -246,41 +345,91 @@ def technical_report(
             )
         ],
         "breakouts": [dump(b) for b in st.breakouts(df, cfg.breakout_n, cfg.breakout_confirm)],
-        "modules": [
-            ModuleResult(
-                "breakout",
-                "available",
-                None,
-                breakout_findings(df, tf.value, cfg, dq.state),
-            ).to_dict()
-        ],  # fmt: skip
+        "modules": [m.to_dict() for m in modules],
+        "indicator_library": indicator_library(df),
+        "structure": struct,
+        "zones": zones(df, atr_last, cfg, tf.value, rules, now),
+        "regime": reg,
         "relative_strength": rs,
         "liquidity": liquidity,
         "overlays": overlays,
     }
 
 
-def _derived_rows(
-    df: pd.DataFrame, freshness: str, week_anchor: str, now: datetime, cfg: TechnicalConfig
-) -> list[dict]:
-    rows = []
-    for period in ("1w", "1mo"):
-        agg = resample(df, period, now, week_anchor)
-        has = len(agg) > 0
-        rows.append({"timeframe": period, "derived_from": "1d", "bars": len(agg),
-                     "freshness": freshness,
-                     "trend": asdict(st.trend_state(agg, cfg)) if has else None,
-                     "momentum": asdict(st.momentum_state(agg, cfg)) if has else None})  # fmt: skip
-    return rows
+ORDER = ("1h", "4h", "1d", "1w", "1mo")
+
+
+def _direction(trend: dict | None) -> str | None:
+    label = (trend or {}).get("label", "")
+    return {"uptrend": "up", "downtrend": "down"}.get(label) or (
+        "neutral" if label.startswith("range") else None
+    )
+
+
+def _tf_row(
+    df: pd.DataFrame, label: str, cfg: TechnicalConfig, rules, freshness: str, now: datetime,
+    derived_from: str | None = None,
+) -> dict:  # fmt: skip
+    row: dict = {"timeframe": label, "bars": len(df), "freshness": freshness}
+    if derived_from:
+        row["derived_from"] = derived_from
+    if not len(df):
+        return row | {"trend": None, "momentum": None, "direction": None}
+    trend = asdict(st.trend_state(df, cfg))
+    row |= {"trend": trend, "momentum": asdict(st.momentum_state(df, cfg)),
+            "direction": _direction(trend)}  # fmt: skip
+    if len(df) < cfg.min_bars:
+        return row
+    at = ind.atr(df["high"], df["low"], df["close"], 14).iloc[-1]
+    struct = structure(df, cfg.pivot_k, cfg.equal_tol_atr * at if np.isfinite(at) else 0.0,
+                       label, "n/a")  # fmt: skip
+    reg = regime(df, cfg, rules, "valid", label)
+    zs = zones(df, float(at), cfg, label, rules, now) if np.isfinite(at) else []
+    near = {side: min((z for z in zs if z["side"] == side), key=lambda z: abs(z["distance_atr"]),
+                      default=None) for side in ("support", "resistance")}  # fmt: skip
+    row |= {
+        "structure": {"state": struct["state"], "bias_from_breaks": struct["bias_from_breaks"],
+                      "last_break": struct["breaks"][-1] if struct["breaks"] else None},
+        "regime": {"trend": reg["trend"], "volatility": reg["volatility"]},
+        "nearest_support": near["support"] and {k: near["support"][k] for k in
+                                                ("low", "high", "distance_atr")},
+        "nearest_resistance": near["resistance"] and {k: near["resistance"][k] for k in
+                                                      ("low", "high", "distance_atr")},
+    }  # fmt: skip
+    return row
+
+
+def alignment(rows: list[dict]) -> dict:
+    """Directional agreement across timeframes. The dominant direction is that of the highest
+    timeframe with a trend; lower timeframes moving against it are countertrend. Structure
+    breaks pointing against a timeframe's own trend label are listed as conflicts."""
+    rank = {tf: i for i, tf in enumerate(ORDER)}
+    dirs = {r["timeframe"]: r.get("direction") for r in rows if r.get("direction")}
+    trending = sorted((tf for tf, d in dirs.items() if d in ("up", "down")), key=rank.get)
+    dominant = (trending[-1], dirs[trending[-1]]) if trending else None
+    counter = []
+    if dominant:
+        counter = [
+            tf for tf in trending if rank[tf] < rank[dominant[0]] and dirs[tf] != dominant[1]
+        ]
+    conflicts = []
+    for r in rows:
+        bias = (r.get("structure") or {}).get("bias_from_breaks")
+        d = r.get("direction")
+        if bias and d in ("up", "down") and (bias == "bullish") != (d == "up"):
+            conflicts.append(f"{r['timeframe']}: trend {d} but last structure break {bias}")
+    return {"directions": dirs, "dominant": dominant and {"timeframe": dominant[0],
+            "direction": dominant[1]}, "countertrend": counter, "conflicts": conflicts}  # fmt: skip
 
 
 def multi_timeframe(
     session: Session, inst: Instrument, timeframes: list[Timeframe], now: datetime | None = None,
     cfg: TechnicalConfig | None = None,
 ) -> dict:  # fmt: skip
-    """Trend state per timeframe that has stored bars; agreement is reported, not forced.
+    """Per-timeframe trend, momentum, structure, regime and nearest zones, plus alignment.
     Weekly and monthly rows are built from daily bars (completed periods only)."""
     now, cfg = now or datetime.now(UTC), cfg or current()
+    rules = rules_for(inst)
     rows = []
     for tf in timeframes:
         adjusted = (
@@ -288,17 +437,13 @@ def multi_timeframe(
             and adjustment_mode(inst, registry.VENUES.get(inst.venue.code)) is not None
         )
         ls = load_series(session, inst, tf, adjusted=adjusted)
-        if not ls.rows:
-            rows.append({"timeframe": tf.value, "trend": None, "momentum": None,
-                         "bars": 0, "freshness": ls.freshness})  # fmt: skip
-            continue
         df = ls.frame()
-        rows.append({"timeframe": tf.value, "trend": asdict(st.trend_state(df, cfg)),
-                     "momentum": asdict(st.momentum_state(df, cfg)), "bars": len(df),
-                     "freshness": ls.freshness})  # fmt: skip
-        if tf == Timeframe.D1:
-            anchor = rules_for(inst).week_anchor
-            rows += _derived_rows(df, ls.freshness, anchor, now, cfg)
+        rows.append(_tf_row(df, tf.value, cfg, rules, ls.freshness, now))
+        if tf == Timeframe.D1 and len(df):
+            for period in ("1w", "1mo"):
+                agg = resample(df, period, now, rules.week_anchor)
+                rows.append(_tf_row(agg, period, cfg, rules, ls.freshness, now, "1d"))
+    rows.sort(key=lambda r: ORDER.index(r["timeframe"]))
     known = [r for r in rows if r["trend"] and r["trend"]["label"] != "insufficient data"]
     labels = {r["trend"]["label"] for r in known}
     if not labels:
@@ -308,4 +453,5 @@ def multi_timeframe(
     else:
         agreement = "mixed: " + ", ".join(f"{r['timeframe']} {r['trend']['label']}"
                                           for r in known)  # fmt: skip
-    return {"instrument_id": inst.id, "timeframes": rows, "agreement": agreement}
+    return {"instrument_id": inst.id, "timeframes": rows, "agreement": agreement,
+            "alignment": alignment(rows)}  # fmt: skip

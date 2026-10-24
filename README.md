@@ -146,6 +146,37 @@ degraded data.
 **Weekly and monthly** trends are built from stored daily bars, using **completed periods
 only**. Weeks are Mon-Sun, or Sat-Fri for Tehran.
 
+**Indicator library** (49 values, grouped into families). Indicators in one family are never
+counted as independent confirmations:
+- moving averages: WMA, HMA, DEMA, TEMA, VWMA, KAMA, ALMA, slopes;
+- trend strength: Aroon, efficiency ratio, regression;
+- trailing lines: Supertrend, Parabolic SAR;
+- channels: Ichimoku, Donchian, Keltner;
+- oscillators: Stochastic, StochRSI, Williams %R, Ultimate, CCI, Fisher;
+- momentum: PPO, TSI, TRIX, DPO, RVI, Awesome;
+- volatility: Parkinson, Garman-Klass, Rogers-Satchell, Yang-Zhang, downside, gap, jumps.
+
+Formulas are checked by hand and against the `ta` library. Parabolic SAR follows Wilder: the
+SAR is clamped to the prior two bars before testing for a reversal.
+
+**Structure.** A swing is the extreme of 2k+1 bars, confirmed only k bars later; until then it
+is reported as *provisional*. HH/HL/LH/LL labels and BOS/CHOCH breaks use only swings confirmed
+before the breaking bar.
+
+**Zones.** Support and resistance zones merge levels from four families: swings, prior
+week/month (or day) highs/lows with floor pivots, 365-day and stored-history extremes, and
+SMA50/200. Each zone reports:
+- touches, mean reaction (ATR), breaks and retests held/failed;
+- the number of independent families;
+- an invalidation level.
+
+**Regime.** Rule labels for trend strength, volatility (compression/expansion), serial
+dependence, noise, liquidity and transitions. Thresholds are configurable; the labels are not
+probabilities.
+
+**MTF.** The `/analysis/mtf` endpoint returns this per timeframe, plus the dominant direction,
+countertrend timeframes and structure conflicts.
+
 Thresholds (pivots, levels, breakouts, ADX/RSI labels, quality checks) can be overridden with
 `FORSYN_TECHNICAL_CONFIG`. Every report carries a calculation version and a config hash.
 

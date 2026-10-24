@@ -309,6 +309,56 @@ describe("Technical analysis panel", () => {
     expect(screen.getByText(/1w: uptrend \(120 bars\s*, from completed 1d bars\)/)).toBeInTheDocument();
   });
 
+  it("shows regime, structure, zones and timeframe conflicts", async () => {
+    const zone = {
+      low: 1.55, high: 1.62, mid: 1.585, side: "support" as const, distance_atr: -2.1,
+      distance_pct: -11.9, sources: ["swing low 2026-09-01", "previous month low"],
+      families: ["prior period", "swing structure"], independent_families: 2, dynamic: false,
+      invalidation: "a close below 1.55", touches: 4, last_touch: null, reaction_atr_mean: 1.4,
+      reactions_measured: 3, breaks_up: 1, breaks_down: 0, retests_held: 1, retests_failed: 1,
+    };
+    const t: Technical = {
+      ...technical,
+      regime: {
+        trend: "weak up", volatility: "compression", serial_dependence: "no significant autocorrelation",
+        volatility_clustering: false, noise: false, liquidity: "no illiquidity flags",
+        transition: { from: "range", to: "weak up", last_change: "2026-10-10T00:00:00+00:00" },
+        features: {}, note: "Rule labels",
+      },
+      structure: {
+        pivot_k: 5, state: "bullish (higher high and higher low)", bias_from_breaks: "bullish",
+        swings: [], rule: "r",
+        provisional: [{ ts: "2026-10-15T00:00:00+00:00", kind: "high", price: 1.9, status: "provisional", confirmed_at: null, label: null }],
+        breaks: [{ ts: "2026-10-02T00:00:00+00:00", event: "CHOCH", direction: "up", level: 1.7 }],
+      },
+      zones: [zone],
+      indicator_library: [{ name: "Aroon up", params: "25", family: "trend_strength", warmup: 26, value: null, unit: "" }],
+    };
+    const m: Mtf = {
+      ...mtf,
+      alignment: { directions: { "1h": "down", "1d": "up" }, dominant: { timeframe: "1d", direction: "up" },
+                   countertrend: ["1h"], conflicts: ["1d: trend up but last structure break bearish"] },
+    };
+    mockFetch((url) => {
+      if (url.startsWith("/api/health")) return [200, healthy];
+      if (url.endsWith("/capabilities")) return [200, cryptoCaps];
+      if (url.includes("/analysis/technical")) return [200, t];
+      if (url.includes("/analysis/mtf")) return [200, m];
+      if (url.includes("/bars")) return [200, series()];
+      if (url.startsWith("/api/instruments/7")) return [200, inst];
+      return [404, { detail: "Not found" }];
+    });
+    renderWithProviders(<App />, "/instruments/7");
+    expect(await screen.findByText("weak up · volatility compression")).toBeInTheDocument();
+    expect(screen.getByText(/changed from range on 2026-10-10/)).toBeInTheDocument();
+    expect(screen.getByText("bullish (higher high and higher low)")).toBeInTheDocument();
+    expect(screen.getByText(/last CHOCH up through 1.7 \(2026-10-02\) · provisional high 1.9 \(unconfirmed\)/)).toBeInTheDocument();
+    expect(screen.getByText(/support 1.55–1.62 \(-2.1 ATR\) · 2 families · 4 touches · retests 1\/2 held/)).toBeInTheDocument();
+    expect(screen.getByText("countertrend vs 1d: 1h")).toBeInTheDocument();
+    expect(screen.getByText("1d: trend up but last structure break bearish")).toBeInTheDocument();
+    expect(screen.getByText("n/a (needs 26 bars or data)")).toBeInTheDocument();
+  });
+
   it("contains a malformed analysis response instead of crashing the page", async () => {
     mockFetch((url) => {
       if (url.startsWith("/api/health")) return [200, healthy];

@@ -1282,6 +1282,114 @@ unavailable.
 - a configurable regime classifier;
 - a multi-timeframe matrix with countertrend reporting.
 
+### TA-2: Core indicators and structure (2026-10-24)
+
+**Built**
+- `indicators.py`, extended in place (no second engine):
+  - trend: WMA, HMA, DEMA, TEMA, VWMA, KAMA, ALMA, % slope, Aroon, Supertrend, Parabolic SAR,
+    Ichimoku (spans applied to the bar they cover, no lagging span), Donchian, rolling
+    regression (slope, R², ±k·sd channel), efficiency ratio;
+  - momentum: Stochastic, StochRSI, CCI, Williams %R, Ultimate, TSI, TRIX, DPO (no-look-ahead
+    form), Fisher, RVI, Awesome, PPO;
+  - volatility: Parkinson, Garman-Klass, Rogers-Satchell, Yang-Zhang, Keltner, Donchian width,
+    trailing percentile rank, downside and gap volatility, bipower jump flags, rolling
+    autocorrelation.
+- The EMA/Wilder recursion is now vectorized; results are unchanged (the hand-checked and `ta`
+  tests still pass).
+- `technical.indicator_library`: latest values with family and warm-up length. Families are
+  documented and exist so that correlated indicators are never counted as independent.
+- `swings.py`:
+  - confirmed swings (`confirmed_at` = swing bar + k) and provisional swings;
+  - an alternating HH/HL/LH/LL sequence with an equal-high/low tolerance;
+  - BOS/CHOCH evaluated bar by bar using only swings confirmed before that bar;
+  - findings (rule, confirmed) carry invalidation levels.
+- `zones.py`: S/R zones from swings, prior week/month (or day) highs/lows, weekly (or daily)
+  floor pivots, 365-day and stored-history extremes, and SMA50/200.
+  - Overlapping zones are merged.
+  - Each zone records sources, families, independent-family count, touches, signed mean
+    reaction, breaks, retests held/failed, ATR/percent distance and invalidation.
+  - Its history is measured with today's bounds (documented as retrospective).
+- `regime.py`: per-bar trend labels, computed without look-ahead. Direction uses the same vote
+  as the trend state, so the two never contradict; "strong" also needs efficiency. It also
+  labels:
+  - volatility compression/expansion from trailing percentiles;
+  - serial dependence and volatility clustering against ±1.96/√n bands;
+  - noise, liquidity, and transitions.
+
+  Every threshold is in `TechnicalConfig`, validated.
+- MTF matrix:
+  - each timeframe, including derived 1w/1mo, gets trend, momentum, structure, regime and the
+    nearest zones;
+  - `alignment` reports the dominant direction (highest timeframe with a trend), countertrend
+    timeframes, and structure-vs-trend conflicts.
+- Evidence pack: regime, structure, nearest zones and an oscillator line labelled as one
+  correlated family. These replace the old pivot-cluster level items, so the same levels are not
+  shown twice. Secondary timeframes get a brief version (BTC with 3 timeframes: 16.1k chars).
+- UI: regime, structure and zone list; indicator library by family; countertrend and conflict
+  notes. The legacy level list is shown only when no zones exist.
+- `CALC_VERSION` is now `ta-2.0`.
+
+**Found while building (real data)**
+- PSAR differs from `ta` by up to 2%. `ta` tests for reversal before clamping the SAR to the
+  prior two bars, and its clamp can pick the older low. Ours follows Wilder and is tested by
+  hand.
+- BTC showed "trend: uptrend" next to "regime: weak down", because the regime first took
+  direction from +DI/-DI only. Fixed by using the same direction vote.
+- Greedy clustering plus padding produced overlapping zones; they are now merged.
+- Speed: vectorizing the EMA recursion and the resample sums removed about 1 s per Foolad
+  report. Measured on an idle machine:
+
+  | | Bars | Report | MTF (3 timeframes + derived) | Evidence pack |
+  |---|---|---|---|---|
+  | Foolad | 4,244 | 0.7-1.3 s | 0.4 s | 0.9 s |
+  | BTC | 1,000 | 0.2-0.3 s | 0.3 s | 0.8 s |
+
+**Tests (executed 2026-10-24)**
+- Backend: 291 passed, 5 skipped, on both SQLite and PostgreSQL. The two runs were sequential,
+  not overlapping.
+- New in `tests/test_ta_core.py` (20 tests):
+  - hand-computed WMA/ALMA/HMA;
+  - exact DEMA/TEMA on a straight line;
+  - regression and efficiency;
+  - PSAR by hand;
+  - Supertrend flip;
+  - Ichimoku cloud uses only past data;
+  - constant prices give undefined oscillators, not fake values;
+  - range-volatility estimators by hand;
+  - percentile, jumps, autocorrelation;
+  - 17 indicators matching `ta` after warm-up;
+  - no look-ahead for 24 new series;
+  - swing confirmation offsets, labels, EH tolerance, provisional swings;
+  - BOS/CHOCH using only previously confirmed swings, with truncation invariance;
+  - zones: disjoint, touches, breaks, retests, families, dynamic flag;
+  - regime: trend, range, threshold changes, compression, expansion, mean reversion,
+    persistence, short history, liquidity, transitions without look-ahead;
+  - alignment; MTF endpoint;
+  - report and evidence across 10 synthetic market types.
+- Updated: one TA-1 assertion (regime findings are interpretations, not rules) and one agent
+  test wording (zones replace pivot-cluster level items).
+- Frontend: 36 passed (1 new); `tsc` clean; ruff clean.
+- Checked in the browser on Foolad and BTC: regime, structure, zones, the MTF matrix, and the
+  countertrend and conflict notes (BTC: 4h countertrend vs 1d).
+
+**Limitations**
+- Trendlines, channels (other than regression/Donchian/Keltner), consolidation ranges, wick and
+  body analysis and gap behaviour are not in TA-2. They come with patterns and gaps in TA-4.
+- Zone statistics and regime labels are descriptive. No predictive value is claimed until the
+  TA-6 evaluation.
+- Floor pivots are derived from prior completed periods only; intraday "previous day" uses the
+  exchange time zone.
+
+**Next: TA-3, volume and tradability.** Acceptance criteria:
+- the missing volume indicators: volume oscillator, A/D, CMF, Chaikin oscillator, MFI, Force,
+  EoM, VPT, PVI/NVI;
+- anchored VWAP from confirmed swings;
+- an approximate volume profile from OHLCV, labelled as an approximation;
+- liquidity metrics: gap frequency, liquidation time vs average daily traded value, halt and
+  lock exposure;
+- order flow returned as UNAVAILABLE;
+- hand-checked and `ta` cross-checks, and no-look-ahead tests.
+
 ## Next step
 
 All 12 milestones are complete. Possible follow-ups:

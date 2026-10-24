@@ -328,6 +328,93 @@ def _cross_items(session: Session, pack: EvidencePack, inst: Instrument, df, at)
 # ---------- technical ----------
 
 
+def _zone_text(z: dict) -> str:
+    react = (f"mean reaction {z['reaction_atr_mean']:+.2f} ATR (n={z['reactions_measured']})"
+             if z["reaction_atr_mean"] is not None else "no measurable reaction")  # fmt: skip
+    return (
+        f"{z['side']} zone {_f(z['low'], 6)}-{_f(z['high'], 6)} ({z['distance_atr']:+.1f} ATR, "
+        f"{z['distance_pct']:+.1f}% from close): {', '.join(z['sources'][:4])}; "
+        f"{z['independent_families']} independent source famil"
+        f"{'y' if z['independent_families'] == 1 else 'ies'}; {z['touches']} touches in the "
+        f"lookback, {react}, breaks {z['breaks_up']} up / {z['breaks_down']} down, retests "
+        f"{z['retests_held']} held / {z['retests_failed']} failed; "
+        f"invalidation: {z['invalidation']}"
+    )
+
+
+def _structure_items(pack: EvidencePack, r: dict, tf: str, src: str, at, brief: bool) -> None:
+    """Regime, swing structure, nearest zones and oscillator readings (all computed). Brief
+    (secondary timeframes): the nearest zone per side and no oscillator line, to bound size."""
+    g = r["regime"]
+    f = g["features"]
+    trans = g["transition"]
+    pack.add(
+        "T",
+        f"[{tf}] regime (rule labels, not probabilities): trend {g['trend']} (ADX "
+        f"{_f(f['adx'], 3)}, efficiency {_f(f['efficiency_ratio'], 2)}); volatility "
+        f"{g['volatility']} (bandwidth percentile {_f(f['bandwidth_percentile'], 3)}, realized-vol "
+        f"percentile {_f(f['realized_vol_percentile'], 3)}); returns: {g['serial_dependence']} "
+        f"(lag-1 autocorrelation {_f(f['return_autocorr_lag1'], 2)}); liquidity: {g['liquidity']}"
+        + (f"; changed from {trans['from']} on {trans['last_change'][:10]}" if trans else ""),
+        src,
+        at,
+    )
+    s = r["structure"]
+    sw = "; ".join(
+        f"{w['kind']} {_f(w['price'], 6)} {w['ts'][:10]}" + (f" {w['label']}" if w["label"] else "")
+        for w in s["swings"][-4:]
+    )
+    brk = s["breaks"][-1] if s["breaks"] else None
+    prov = "; ".join(f"provisional {w['kind']} {_f(w['price'], 6)} ({w['ts'][:10]}, not yet "
+                     "confirmed)" for w in s["provisional"])  # fmt: skip
+    pack.add(
+        "T",
+        f"[{tf}] structure (confirmed swings, pivot k={s['pivot_k']}): {s['state']}; last swings "
+        f"{sw or 'none'}"
+        + (
+            f"; last break {brk['event']} {brk['direction']} through {_f(brk['level'], 6)} on "
+            f"{brk['ts'][:10]}"
+            if brk
+            else "; no structure break yet"
+        )  # fmt: skip
+        + (f"; {prov}" if prov else ""),
+        src,
+        at,
+    )
+    zs = r["zones"]
+    pick = [z for z in zs if z["side"] == "inside"]
+    for side in ("support", "resistance"):
+        near = sorted((z for z in zs if z["side"] == side), key=lambda z: abs(z["distance_atr"]))
+        pick += near[: 1 if brief else 2]
+    for z in pick:
+        pack.add("T", f"[{tf}] {_zone_text(z)}", src, at)
+    for side, word in (("resistance", "above"), ("support", "below")):
+        if not any(z["side"] == side and "swing structure" in z["families"] for z in zs):
+            pack.add(
+                "T",
+                f"[{tf}] no confirmed swing {side} {word} the close among recent pivots "
+                "(the price is outside the recent swing range)",
+                src,
+                at,
+            )
+    if brief:
+        return
+    lib = {x["name"]: x["value"] for x in r["indicator_library"]}
+    osc = ", ".join(
+        f"{n} {_f(lib.get(n), 3)}"
+        for n in ("Stochastic %K", "Williams %R", "CCI", "Ultimate oscillator", "StochRSI %K")
+    )
+    mom = ", ".join(f"{n} {_f(lib.get(n), 3)}" for n in ("PPO", "TSI", "TRIX"))
+    pack.add(
+        "T",
+        f"[{tf}] range-position oscillators (one correlated family, not independent "
+        f"confirmations; extremes are not reversal signals by themselves): {osc}; momentum "
+        f"family: {mom}",
+        src,
+        at,
+    )
+
+
 def technical_pack(session: Session, inst: Instrument) -> EvidencePack:
     pack = EvidencePack("technical", instrument_info(inst), datetime.now(UTC).isoformat())
     tfs = _timeframes(session, inst)
@@ -386,25 +473,7 @@ def technical_pack(session: Session, inst: Instrument) -> EvidencePack:
             src,
             at,
         )
-        for lv in r["levels"][:4]:
-            pack.add(
-                "T",
-                f"[{tf.value}] {lv['kind']} level {_f(lv['price'], 6)} "
-                f"({lv['distance_pct']:+.1f}% from close, {lv['touches']} touches, last "
-                f"{lv['last_touch'][:10]})",
-                src,
-                at,
-            )
-        kinds = {lv["kind"] for lv in r["levels"]}
-        for side, word in (("resistance", "above"), ("support", "below")):
-            if side not in kinds:
-                pack.add(
-                    "T",
-                    f"[{tf.value}] no confirmed {side} level {word} the close among "
-                    "recent pivots (the price is outside the recent range)",
-                    src,
-                    at,
-                )
+        _structure_items(pack, r, tf.value, src, at, brief=tf != tfs[0])
         atr, close = r["volatility"]["atr14"], r["last_close"]
         if atr and close:
             refs = ", ".join(

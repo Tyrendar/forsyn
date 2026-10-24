@@ -13,7 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.config import get_settings
 
-CALC_VERSION = "ta-1.0"  # bump when a calculation or rule changes meaning
+CALC_VERSION = "ta-2.0"  # bump when a calculation or rule changes meaning
 
 
 class TechnicalConfig(BaseModel):
@@ -34,6 +34,10 @@ class TechnicalConfig(BaseModel):
     level_lookback: int = Field(250, ge=20, le=5000)
     level_tol_atr: float = Field(0.5, gt=0, le=5, description="pivot clustering tolerance")
     max_levels: int = Field(6, ge=1, le=50)
+    equal_tol_atr: float = Field(0.1, ge=0, le=2, description="equal highs/lows tolerance")
+    zone_pad_atr: float = Field(0.1, ge=0, le=2, description="half-width added to zones")
+    reaction_bars: int = Field(10, ge=2, le=200, description="bars to measure a reaction")
+    retest_bars: int = Field(20, ge=2, le=500, description="bars after a break for a retest")
     breakout_n: int = Field(20, ge=2, le=500, description="prior range length")
     breakout_confirm: int = Field(3, ge=1, le=50, description="closes needed to confirm")
     # Trend / momentum labels
@@ -42,11 +46,26 @@ class TechnicalConfig(BaseModel):
     adx_strong: float = Field(25.0, ge=0, le=100)
     rsi_overbought: float = Field(70.0, gt=50, lt=100)
     rsi_oversold: float = Field(30.0, gt=0, lt=50)
+    # Regime labels (rule thresholds, not probabilities)
+    er_window: int = Field(20, ge=5, le=500, description="efficiency-ratio window")
+    er_trend: float = Field(0.3, gt=0, lt=1, description="efficiency at/above = trending")
+    er_noise: float = Field(0.15, gt=0, lt=1, description="efficiency below = noisy")
+    pct_window: int = Field(250, ge=50, le=5000, description="history for percentiles")
+    compress_pct: float = Field(20.0, ge=0, le=100, description="bandwidth pct <= compression")
+    expand_pct: float = Field(80.0, ge=0, le=100, description="volatility pct >= expansion")
+    autocorr_window: int = Field(100, ge=30, le=5000)
+    transition_bars: int = Field(20, ge=2, le=500, description="look-back for regime changes")
+    illiquid_zero_share: float = Field(0.2, ge=0, le=1, description="zero-volume bar share")
+    illiquid_lock_share: float = Field(0.3, ge=0, le=1, description="locked-session share")
 
     @model_validator(mode="after")
     def _ordered(self) -> "TechnicalConfig":
         if self.adx_weak > self.adx_strong:
             raise ValueError("adx_weak must not exceed adx_strong")
+        if self.er_noise >= self.er_trend:
+            raise ValueError("er_noise must be below er_trend")
+        if self.compress_pct >= self.expand_pct:
+            raise ValueError("compress_pct must be below expand_pct")
         return self
 
     def digest(self) -> str:

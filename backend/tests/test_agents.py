@@ -306,7 +306,7 @@ def test_technical_pack_has_atr_reference_levels_and_missing_side(client, setup)
     atr = [t for t in texts if "ATR(14) reference levels" in t]
     assert atr and "+2 ATR =" in atr[0] and "-2 ATR =" in atr[0]
     # The synthetic series only rises: no resistance above the close exists and that is stated.
-    assert any("no confirmed resistance level above the close" in t for t in texts)
+    assert any("no confirmed swing resistance above the close" in t for t in texts)
 
 
 def test_failed_agent_stores_rejection_reasons(client, setup) -> None:

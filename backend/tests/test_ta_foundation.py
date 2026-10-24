@@ -324,7 +324,9 @@ def test_report_quality_methodology_and_findings_across_markets(session, markets
         for m in r["modules"]:
             assert m["availability"] == "available"
             for f in m["findings"]:
-                assert f["kind"] == "rule" and f["timeframe"] == "1d"
+                assert f["timeframe"] == "1d" and f["data_quality"] == dq["state"]
+                if f["kind"] != "rule":  # regime labels are interpretations (checked in TA-2)
+                    continue
                 assert f["status"] in ("confirmed", "failed", "provisional")
                 assert (f["confirmed_at"] is not None) == (f["status"] == "confirmed")
                 assert f["invalidation_price"] == f["points"][0]["price"]
