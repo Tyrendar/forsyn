@@ -536,17 +536,16 @@ def _pattern_items(pack: EvidencePack, r: dict, tf: str, src: str, at) -> None:
                  f"{_f(last['size_atr'], 2)} ATR on {last['ts'][:10]} ({last['context']}, "
                  f"{last['state']}, type hypothesis: {last['hypothesis']})", src, at)  # fmt: skip
     fib = r["fibonacci"]
-    for leg in (fib or {}).get("legs", []):
-        if leg["leg"] == "previous leg":
-            continue
+    for leg in (fib or {}).get("legs", []):  # the first leg with zone confluence only
         conf = [lv for lv in leg["levels"] if lv["confluence"]][:3]
-        if not conf:
+        if leg["leg"] == "previous leg" or not conf:
             continue
         lv_txt = "; ".join(f"{lv['kind']} {lv['ratio']:g} = {_f(lv['price'], 6)} (with "
                            f"{', '.join(lv['confluence'][:2])})" for lv in conf)  # fmt: skip
         pack.add("T", f"[{tf}] Fibonacci {leg['leg']} {_f(leg['from']['price'], 6)} -> "
                  f"{_f(leg['to']['price'], 6)} (confirmed swings), levels with zone confluence "
                  f"only: {lv_txt}", src, at)  # fmt: skip
+        break
     pack.missing.append("Breadth divergence: unavailable (no market breadth data).")
 
 
@@ -605,6 +604,46 @@ def _advanced_items(pack: EvidencePack, r: dict, tf: str, src: str, at) -> None:
                  f"{rel['benchmark_trend']} ({rel['cross_asset']})", src, at)  # fmt: skip
     pack.missing.append("Market breadth and sector/peer comparison: unavailable (no full-universe "
                         "or sector data).")  # fmt: skip
+
+
+def _setup_items(pack: EvidencePack, r: dict, tf: str, src: str, at) -> None:
+    """Validation labels per signal family, confluence and current setups (primary timeframe)."""
+    v, c = r.get("validation") or {}, r.get("confluence")
+    conf = ""
+    if c:
+        g = ", ".join(f"{x['group']} {x['vote']}" for x in c["groups"])
+        conf = f". Family-group agreement (not a probability): {g}"
+    if v.get("availability") == "available":
+        by: dict[str, list[str]] = {}
+        for x in v["results"]:
+            name = f"{x['family'].replace('_', ' ')} {x['direction']}"
+            if x["label"] in ("demonstrated", "weak"):
+                small = ", small sample" if x["n"] < current().validation_min_n else ""
+                name += (f" (n {x['n']}{small}, net {_pct(x['net_mean'])}/trade, p "
+                         f"{_f(x['p'], 2)}, Holm {_f(x['p_holm'], 2)})")  # fmt: skip
+            by.setdefault(x["label"], []).append(name)
+        parts = [f"{k} " + ("; ".join(by.get(k, [])) or "none") for k in ("demonstrated", "weak")]
+        parts += [f"{k} {len(by[k])}" for k in ("none", "insufficient") if by.get(k)]
+        look = "passed" if v["lookahead"].get("identical") else "not run"
+        hz = v["horizon_bars"]
+        pack.add("T", f"[{tf}] event study per signal family (next open to close {hz} bars "
+                 f"later, net of preset costs; Holm over {v['tests']}; look-ahead {look}): "
+                 + "; ".join(parts) + conf, src, at)  # fmt: skip
+    else:
+        pack.missing.append(f"{tf}: setup validation {v.get('availability')}: {v.get('reason')}")
+    mods = {m["module"]: m["findings"] for m in r["modules"]}
+    live = [f for f in mods.get("setups", []) if f["status"] != "failed"][:2]
+    if live:
+        txt = " | ".join(
+            f"{f['name']} (signal {f['detected_at'][:10]}; invalidation "
+            f"{_f(f['invalidation_price'], 6)}; RR after costs "
+            f"{_f(f['details']['reward_to_risk_after_costs'], 2)}; validation "
+            f"{f['details']['validation']['label']}; families for/against "
+            f"{len(f['details']['supporting'])}/{len(f['details']['contradicting'])})"
+            for f in live
+        )  # fmt: skip
+        pack.add("T", f"[{tf}] candidate setups (rules; no fill or size assumed): {txt}",
+                 src, at)  # fmt: skip
 
 
 def technical_pack(session: Session, inst: Instrument) -> EvidencePack:
@@ -670,6 +709,7 @@ def technical_pack(session: Session, inst: Instrument) -> EvidencePack:
             _volume_items(pack, r, tf.value, src, at)
             _pattern_items(pack, r, tf.value, src, at)
             _advanced_items(pack, r, tf.value, src, at)
+            _setup_items(pack, r, tf.value, src, at)
         atr, close = r["volatility"]["atr14"], r["last_close"]
         if atr and close:
             refs = ", ".join(

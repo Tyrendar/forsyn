@@ -249,6 +249,39 @@ several degrees (the pivot window × 1, 2 and 4).
 
 Sector/peer comparisons and market breadth are unavailable.
 
+**Setups and validation.** Eight signal families, each long and short: breakout, retest, mean
+reversion, trend pullback, new 252-bar extreme, relative-strength leadership, level reclaim
+(failed breakdown) and volatility expansion. Signals use bars up to each close only; a
+look-ahead check recomputes them on a truncated history and must match.
+- **Event study** per family and direction on the instrument's own history:
+  - entry at the next open; skipped if the open gaps more than 0.5 ATR, or on a locked session;
+  - exit at the close 20 bars later; trades never overlap;
+  - costs from the venue preset (including sales tax and perpetual funding).
+- **Statistics:**
+  - Welch test against unconditional entries, Holm-adjusted across the tests run;
+  - bootstrap CI of the net return, Wilson CI of the win rate, MFE/MAE in ATR;
+  - stability across 4 consecutive time blocks;
+  - results by trend regime.
+- **Labels:**
+  - *demonstrated*: at least 30 events, Holm p < 0.05, a positive net return and stable
+    blocks;
+  - *weak*: unadjusted p < 0.10;
+  - *none* (no effect found) or *insufficient* (fewer than 10 events, not tested).
+  - Shorts are *not applicable* where short selling is not allowed. Reference quotes (TGJU)
+    are not evaluated.
+- **Candidate setups:** a family that fired in the last 3 bars, with:
+  - entry reference and maximum deviation;
+  - structural invalidation, ATR levels, targets from zones and reward-to-risk after costs;
+  - horizon and expiry;
+  - supporting and contradicting families, liquidity/gap/limit exposure and its family's
+    validation label.
+  - No fill or position size is assumed; the risk engine decides.
+- **Confluence:** one vote per group of related indicator families (trend, momentum,
+  participation, structure, relative). This measures agreement, not probability, and it is
+  not validated.
+- **Survivorship:** results describe one surviving instrument. Delisted instruments are not in
+  the database.
+
 Thresholds (pivots, levels, breakouts, ADX/RSI labels, quality checks) can be overridden with
 `FORSYN_TECHNICAL_CONFIG`. Every report carries a calculation version and a config hash.
 

@@ -1,6 +1,6 @@
 # Project status
 
-_Last updated: 2026-10-18 · All 12 milestones done; post-M12: richer local quantitative evidence for the analysts._
+_Last updated: 2026-10-25 · All 12 milestones done; technical analyst upgrade TA-1 to TA-6 done, TA-7 next._
 
 ## Confirmed requirements (from discovery, 2026-10-17)
 
@@ -1684,6 +1684,129 @@ unavailable.
   - a demonstrated/weak/none label;
 - a confluence layer counting agreement by independent family;
 - look-ahead and survivorship checks.
+
+### TA-6: Setups and validation (2026-10-25)
+
+**Built**
+- `signals.py`: 8 signal families × long/short as boolean series from bars up to each close:
+  - breakout;
+  - retest of the broken level (failed breakouts excluded);
+  - Bollinger + RSI mean reversion;
+  - trend pullback to EMA20 under the trend label;
+  - new 252-bar closing extreme;
+  - benchmark-ratio leadership (only with a benchmark);
+  - level reclaim (failed 20-bar breakdown);
+  - volatility expansion after compression.
+  - Each family lists the indicator families it is built from, so they are not counted again
+    as confirmation.
+- `validation.py`, an event study per family and direction:
+  - **Execution:**
+    - entry at the next open; skipped when that open gaps beyond 0.5 ATR or the session is
+      locked;
+    - exit at the close after 20 bars, moved to the next tradable close on locks;
+    - trades never overlap.
+  - **Costs:** the venue preset, including sales tax on the selling leg and funding for long
+    perpetuals.
+  - **Baseline:** unconditional entries every 20 bars with the same mechanics.
+  - **Statistics:**
+    - one-sided Welch test, then Holm across all tests run on the series;
+    - bootstrap CI of the mean net return and Wilson CI of the net win rate;
+    - median MFE/MAE in ATR;
+    - excess return in 4 consecutive time blocks;
+    - results by trend regime.
+  - **Labels:** demonstrated / weak / none / insufficient / not_applicable (shorts where short
+    selling is not allowed). Reference quotes are unavailable.
+  - Parameters are fixed in config and are not fitted. "Walk-forward" therefore means
+    out-of-sample stability across time blocks.
+- `setups.py`:
+  - **Candidate setups:** families that fired in the last 3 bars. Each carries:
+    - entry reference and zone; next-open trigger with maximum deviation;
+    - structural invalidation (broken level / reclaimed extreme / latest confirmed swing,
+      else 2 ATR) and ATR levels;
+    - zone targets (else 2/3 ATR); reward-to-risk before and after costs;
+    - horizon, expiry, supporting and contradicting families;
+    - exposure (tradability, gaps, price limits, missing sessions), data quality and the
+      family's validation result.
+  - Status is provisional, or failed once a close crosses the invalidation. No fill and no
+    size.
+  - **`lookahead_check`:** recomputes every signal on the first 80% of the history and
+    requires identical output; otherwise validation is unavailable.
+- `confluence.py`: votes from 10 indicator families, collapsed into 5 groups (trend, momentum,
+  participation, structure, relative) by majority. The headline count is by group.
+- Report keys `validation` and `confluence`; modules `setups`, `validation`, `confluence`.
+- **Evidence (primary timeframe):**
+  - one event-study line (labels, Holm count, look-ahead result, group agreement);
+  - one line for up to 2 live setups.
+  - To stay under the 14,000-character guard, the pack now lists one Fibonacci leg (the
+    first with confluence).
+- **UI:** group agreement, a setups list and a collapsible event-study table (net with CI,
+  excess vs no signal, win rate with CI, Holm p, MFE/MAE).
+- `CALC_VERSION` is now `ta-6.0`.
+
+**Real data (dev DB, daily)**
+- **No family is "demonstrated"** on Foolad, AAPL, BTC or EUR/USD.
+- **Foolad:**
+  - shorts are not applicable;
+  - "new extreme long" is weak (n 39, net +10.1%/trade, p 0.036, Holm 0.25);
+  - many entries are skipped for gaps beyond 0.5 ATR (58 of the breakout signals).
+- **AAPL:**
+  - breakout, new extreme and volatility expansion longs are weak (Holm 0.52-0.61);
+  - trend pullback nets +2.65%/trade but only +0.71% over unconditional entries, so it is
+    "none";
+  - live setup: new extreme long, reward-to-risk after costs 0.21.
+- **BTC (1,000 bars):** mostly none or insufficient.
+- **EUR/USD:** 14 tests; one weak (retest long), the rest none.
+- The look-ahead check passed on all four.
+- **Fixed after testing:**
+  - setups printed "validation None" on reference quotes;
+  - added the excess-vs-no-signal column, so a positive net with a "none" label is
+    explained.
+
+**Tests (executed 2026-10-25)**
+- Backend: 342 passed, 5 skipped, on SQLite and on PostgreSQL (sequential runs).
+- New in `tests/test_ta_setups.py` (8 tests):
+  - signals identical on truncated histories; look-ahead check;
+  - hand-checked breakout, retest (and none after a failed breakout) and reclaim bars;
+  - trade mechanics: overlap, return, MFE, costs, funding, gap and locked-entry skips;
+  - a planted 6% edge is "demonstrated", while 20 random-signal series are all "none" (the
+    test allows at most 2);
+  - Holm values, shorts not applicable, reference quotes and short histories;
+  - group confluence with unavailable families;
+  - setup levels, expiry, no size fields, and failure after a close back below the level;
+  - report and evidence across 10 synthetic markets.
+- Frontend: 40 passed (1 new); `tsc` clean; build OK; ruff clean.
+- Checked in the browser on AAPL.
+- **Timing:** the TA-6 part takes about 0.26 s on AAPL (11,554 bars). Full-report timings on
+  this machine were noisy during the session:
+  - AAPL: TA-5 commit 2.3-4.5 s, TA-6 2.6-3.2 s;
+  - Foolad: 2.4 s;
+  - BTC: 1.1 s.
+
+**Limitations**
+- The event study validates the entry signal at a fixed 20-bar horizon. The setups' stops and
+  targets are not simulated; MFE/MAE is given instead.
+- Holm covers the tests on one series. Viewing several timeframes or instruments adds tests
+  that are not corrected.
+- The baseline is the instrument itself held without the signal, not a market index.
+  Relative-strength leadership is the only family that uses the benchmark.
+- Short histories (BTC 1,000 bars, IFB names) leave most families insufficient.
+- Survivorship bias is stated, not corrected: delisted instruments are not stored.
+- Confluence groups still overlap (all read the same prices), and confluence is not validated.
+
+**Next: TA-7, integration and hardening.** Acceptance criteria:
+- a bounded evidence digest for multi-timeframe packs:
+  - a ranked item budget per timeframe;
+  - a hard cap tested on the 3-timeframe BTC case (about 20k characters today);
+- a performance pass: cache reports per (instrument, timeframe, last bar, config hash). The
+  measured report time on 11.5k bars drops by at least a third;
+- technical-analyst prompt and output checks:
+  - setups are cited with their validation label;
+  - a family is never called an edge unless it is "demonstrated" in the evidence;
+- the trade plan shows (read-only) the validation of a setup matching the board's direction;
+  sizing and the risk gate are unchanged;
+- a before/after feature matrix and a consolidated README section;
+- full regression (SQLite, PostgreSQL, frontend) and a browser check on Foolad, AAPL, BTC and
+  EUR/USD.
 
 ## Next step
 

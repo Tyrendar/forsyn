@@ -13,7 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.config import get_settings
 
-CALC_VERSION = "ta-5.0"  # bump when a calculation or rule changes meaning
+CALC_VERSION = "ta-6.0"  # bump when a calculation or rule changes meaning
 
 
 class TechnicalConfig(BaseModel):
@@ -95,6 +95,20 @@ class TechnicalConfig(BaseModel):
     # Cycles and seasonality
     cycle_min_period: int = Field(5, ge=2, le=200)
     seasonality_alpha: float = Field(0.05, gt=0, lt=0.5, description="before Bonferroni")
+    # Setups and their event-study validation (fixed a priori, never fitted to the data)
+    setup_horizon: int = Field(20, ge=2, le=500, description="bars held in the event study")
+    setup_expiry: int = Field(3, ge=1, le=50, description="bars a fresh signal stays valid")
+    setup_max_dev_atr: float = Field(0.5, gt=0, le=5, description="entry open vs signal close")
+    retest_tol_atr: float = Field(0.25, ge=0, le=5, description="retest distance to the level")
+    expansion_tr_atr: float = Field(1.5, gt=0, le=10, description="true range vs prior ATR")
+    new_extreme_bars: int = Field(252, ge=20, le=5000, description="new closing high/low window")
+    rs_bars: int = Field(60, ge=10, le=1000, description="ratio-line new-high window")
+    reclaim_window: int = Field(3, ge=1, le=50, description="bars to reclaim a broken level")
+    validation_min_n: int = Field(30, ge=5, le=10000, description="events for 'demonstrated'")
+    validation_alpha: float = Field(0.05, gt=0, lt=0.5, description="family-wise, Holm")
+    validation_weak_p: float = Field(0.10, gt=0, lt=0.5, description="unadjusted p for 'weak'")
+    validation_folds: int = Field(4, ge=2, le=20, description="consecutive time blocks")
+    validation_boot: int = Field(2000, ge=200, le=100000, description="bootstrap resamples")
 
     @model_validator(mode="after")
     def _ordered(self) -> "TechnicalConfig":

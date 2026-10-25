@@ -13,6 +13,7 @@ from app.analysis import structure as st
 from app.analysis.candles import candle_findings
 from app.analysis.chart_patterns import chart_patterns
 from app.analysis.config import TechnicalConfig, current
+from app.analysis.confluence import confluence, family_votes
 from app.analysis.cycles import cycle_report
 from app.analysis.data_quality import assess
 from app.analysis.divergence import divergence_findings
@@ -25,15 +26,18 @@ from app.analysis.profile import profile_levels, profile_report
 from app.analysis.regime import regime
 from app.analysis.relative import relative_report
 from app.analysis.resample import resample
+from app.analysis.setups import current_setups, lookahead_check
+from app.analysis.signals import signal_frame
 from app.analysis.swings import structure
 from app.analysis.tradability import tradability
+from app.analysis.validation import validate
 from app.analysis.vwap import anchor_levels, vwap_report
 from app.analysis.zones import zones
 from app.marketdata import registry
 from app.marketdata.series import LoadedSeries, adjustment_mode, load_series
 from app.marketdata.types import Timeframe
 from app.models import AssetClass, Instrument, Venue
-from app.quant.presets import cost_preset
+from app.quant.presets import constraints_for, cost_preset
 
 # Benchmarks for relative strength, by venue (and asset classes it applies to).
 BENCHMARKS = {
@@ -251,7 +255,8 @@ def technical_report(
                 "structure": None, "zones": [], "regime": None, "vwap": None,
                 "volume_profile": None, "tradability": None, "fibonacci": None,
                 "gaps": None, "candle_counts": {}, "elliott": None,
-                "cycles": None, "relative": None}  # fmt: skip
+                "cycles": None, "relative": None, "validation": None,
+                "confluence": None}  # fmt: skip
 
     h, lo, c, v = df["high"], df["low"], df["close"], df["volume"]
     s20, s50, s200 = ind.sma(c, 20), ind.sma(c, 50), ind.sma(c, 200)
@@ -373,6 +378,21 @@ def technical_report(
     brk_events = st.breakouts(df, cfg.breakout_n, cfg.breakout_confirm)
     cyc = cycle_report(df, cfg, rules, tf.value, seq)
     rel = relative_report(df, bench_df, bench_info)
+    patterns = chart_patterns(df, seq, cfg, atr_last, tf.value, dq.state)
+    conf = confluence(family_votes(df, cfg, struct["bias_from_breaks"], rel,
+                                   [p.to_dict() for p in patterns]))  # fmt: skip
+    cons, _ = constraints_for(inst)
+    bar_days = tf.seconds / 86400
+    sigs = signal_frame(df, cfg, bench_close)
+    look = lookahead_check(df, cfg, sigs, bench_close)
+    if look.get("identical", True):
+        val = validate(df, sigs, cfg, costs, cons, bar_days, rules.executable)
+    else:
+        bad = ", ".join(look["mismatched"])
+        val = {"availability": "unavailable", "reason": f"look-ahead check failed for {bad}"}
+    val["lookahead"] = look
+    setups = current_setups(df, sigs, cfg, tf.value, dq.state, raw_swings, zs, conf, val, trad,
+                            costs, bar_days, cons.allow_short)  # fmt: skip
 
     def module(name: str, block: dict) -> ModuleResult:
         ok = block.get("availability") == "available"
@@ -387,13 +407,15 @@ def technical_report(
         module("vwap", vw),
         module("volume_profile", vp),
         ModuleResult("candles", "available", None, candles),
-        ModuleResult("chart_patterns", "available", None,
-                     chart_patterns(df, seq, cfg, atr_last, tf.value, dq.state)),
+        ModuleResult("chart_patterns", "available", None, patterns),
         ModuleResult("gaps", "available", None, gaps.pop("findings")),
         ModuleResult("divergence", "available", None, divs),
         ModuleResult("elliott", ew["availability"], ew.get("reason"), ew_findings),
         ModuleResult("cycles", "available", None),
         ModuleResult("relative_strength", rel["availability"], rel.get("reason")),
+        ModuleResult("setups", "available", None, setups),
+        ModuleResult("validation", val["availability"], val.get("reason")),
+        ModuleResult("confluence", "available", None),
         ModuleResult("breadth", "unavailable", "market coverage is incomplete: the full universe "
                      "is not synced (approved default), so breadth and breadth divergence are "
                      "not computed"),
@@ -441,6 +463,8 @@ def technical_report(
         "elliott": ew,
         "cycles": plain(cyc),
         "relative": rel,
+        "validation": plain(val),
+        "confluence": conf,
         "regime": reg,
         "vwap": vw,
         "volume_profile": vp,

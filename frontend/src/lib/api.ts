@@ -280,6 +280,41 @@ export interface FindingOut {
   confirmed_at: string | null;
   direction: "bullish" | "bearish" | "neutral" | null;
   invalidation: string | null;
+  invalidation_price?: number | null;
+  details?: Record<string, unknown>;
+}
+
+export interface SetupDetails {
+  family: string;
+  side: "long" | "short";
+  entry_reference: number;
+  entry_zone: [number, number];
+  targets: { price: number; method: string }[];
+  reward_to_risk: number | null;
+  reward_to_risk_after_costs: number | null;
+  horizon_bars: number;
+  expires_in_bars: number;
+  supporting: string[];
+  contradicting: string[];
+  validation: { label: string; n?: number; net_mean?: number | null; p_holm?: number | null };
+  notes: string[];
+}
+
+export interface ValidationRow {
+  family: string;
+  direction: string;
+  label: string;
+  n?: number;
+  net_mean?: number;
+  net_mean_ci95?: [number, number];
+  excess_mean?: number;
+  win_rate?: number;
+  win_rate_ci95?: [number, number] | null;
+  p?: number | null;
+  p_holm?: number;
+  mfe_atr_median?: number;
+  mae_atr_median?: number;
+  reason?: string;
 }
 
 export interface ModuleOut {
@@ -310,6 +345,24 @@ export interface Technical {
   tradability?: TradabilityOut | null;
   modules?: ModuleOut[];
   elliott?: { availability: string; reason?: string; summary?: string; note?: string } | null;
+  validation?: {
+    availability: string;
+    reason?: string;
+    horizon_bars?: number;
+    tests?: number;
+    results?: ValidationRow[];
+    method?: string;
+    survivorship?: string;
+    lookahead?: { checked: boolean; identical?: boolean; cut?: string };
+  } | null;
+  confluence?: {
+    groups: { group: string; vote: string; families: string[] }[];
+    bullish: number;
+    bearish: number;
+    neutral: number;
+    unavailable: number;
+    note: string;
+  } | null;
   cycles?: {
     autocorrelation: { available: boolean; significant_lags?: number[]; ljung_box_p?: number };
     cycle: { dominant: { period: number; fisher_p: number } | null; stable: boolean };

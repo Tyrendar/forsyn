@@ -4,6 +4,7 @@ import type {
   ModuleOut,
   Mtf,
   RegimeOut,
+  SetupDetails,
   StateOut,
   StructureOut,
   Technical,
@@ -321,6 +322,107 @@ function AdvancedBox({ t }: { t: Technical }) {
   );
 }
 
+const VOTE_TONE: Record<string, string> = { bullish: "text-ok", bearish: "text-bad" };
+const pct = (x: number | null | undefined) => (x == null ? "–" : `${(x * 100).toFixed(2)}%`);
+
+function SetupsBox({ t, px }: { t: Technical; px: (x: number) => string }) {
+  const setups = t.modules?.find((m) => m.module === "setups")?.findings ?? [];
+  const v = t.validation;
+  const c = t.confluence;
+  return (
+    <div className="space-y-2 text-sm">
+      {c && (
+        <div className="text-xs">
+          <span className="text-muted-foreground">Agreement by family group (not a probability): </span>
+          {c.groups.map((g, i) => (
+            <span key={g.group} title={g.families.join(", ")}>
+              {i > 0 && " · "}
+              {g.group} <span className={VOTE_TONE[g.vote] ?? "text-muted-foreground"}>{g.vote}</span>
+            </span>
+          ))}
+        </div>
+      )}
+      <div>
+        <div className="text-xs text-muted-foreground">
+          Candidate setups (rule triggers; no fill or size assumed: the risk engine decides)
+        </div>
+        {setups.length === 0 ? (
+          <div className="text-xs text-muted-foreground">no signal in the last bars</div>
+        ) : (
+          <ul className="num text-xs">
+            {setups.map((f) => {
+              const d = f.details as unknown as SetupDetails;
+              return (
+                <li key={`${f.name}${f.detected_at}`} title={d.notes.join(" ")}>
+                  <span className={d.side === "long" ? "text-ok" : "text-bad"}>{f.name}</span>{" "}
+                  <span className={STATUS_TONE[f.status] ?? "text-muted-foreground"}>{f.status}</span>{" "}
+                  {(f.detected_at ?? "").slice(0, 10)} · ref {px(d.entry_reference)} · invalid{" "}
+                  {f.invalidation_price == null ? "–" : px(f.invalidation_price)} · target{" "}
+                  {d.targets.map((x) => px(x.price)).join(" / ")} · R:R after costs{" "}
+                  {fmtNum(d.reward_to_risk_after_costs)} · validation{" "}
+                  <b>{d.validation.label}</b> · families for/against {d.supporting.length}/
+                  {d.contradicting.length} · expires in {d.expires_in_bars} bars
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </div>
+      {v && (
+        <details className="text-xs">
+          <summary className="cursor-pointer text-muted-foreground">
+            Signal-family event study{" "}
+            {v.availability === "available"
+              ? `(${v.horizon_bars}-bar horizon, Holm over ${v.tests} tests, look-ahead check ${v.lookahead?.identical ? "passed" : "not run"})`
+              : `${v.availability}: ${v.reason}`}
+          </summary>
+          {v.results && (
+            <table className="num mt-1">
+              <thead className="text-muted-foreground">
+                <tr>
+                  <th className="pe-3 text-start">family</th>
+                  <th className="pe-3 text-start">label</th>
+                  <th className="pe-3">n</th>
+                  <th className="pe-3">net / trade (95% CI)</th>
+                  <th className="pe-3" title="gross return minus unconditional entries (holding without the signal)">
+                    vs no signal
+                  </th>
+                  <th className="pe-3">win rate (95% CI)</th>
+                  <th className="pe-3">Holm p</th>
+                  <th className="pe-3">MFE / MAE ATR</th>
+                </tr>
+              </thead>
+              <tbody>
+                {v.results.map((r) => (
+                  <tr key={`${r.family}${r.direction}`} title={r.reason}>
+                    <td className="pe-3">{r.family.replace("_", " ")} {r.direction}</td>
+                    <td className="pe-3">{r.label.replace("_", " ")}</td>
+                    <td className="pe-3">{r.n ?? "–"}</td>
+                    <td className="pe-3">
+                      {pct(r.net_mean)}
+                      {r.net_mean_ci95 && ` (${pct(r.net_mean_ci95[0])}, ${pct(r.net_mean_ci95[1])})`}
+                    </td>
+                    <td className="pe-3">{pct(r.excess_mean)}</td>
+                    <td className="pe-3">
+                      {pct(r.win_rate)}
+                      {r.win_rate_ci95 && ` (${pct(r.win_rate_ci95[0])}, ${pct(r.win_rate_ci95[1])})`}
+                    </td>
+                    <td className="pe-3">{fmtNum(r.p_holm)}</td>
+                    <td className="pe-3">
+                      {r.mfe_atr_median == null ? "–" : `${fmtNum(r.mfe_atr_median)} / ${fmtNum(r.mae_atr_median)}`}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+          {v.method && <div className="mt-1 text-muted-foreground">{v.method}. {v.survivorship}.</div>}
+        </details>
+      )}
+    </div>
+  );
+}
+
 /** Deterministic technical summary: conclusions first, numbers and evidence on demand. */
 export function TechnicalPanel({ t, mtf, scale }: { t: Technical; mtf?: Mtf; scale: number }) {
   const px = (v: number | null | undefined) => fmtNum(v == null ? v : v / scale);
@@ -485,6 +587,8 @@ export function TechnicalPanel({ t, mtf, scale }: { t: Technical; mtf?: Mtf; sca
           {t.fibonacci && <FibBox fib={t.fibonacci} px={px} />}
 
           {(t.elliott || t.cycles || t.relative) && <AdvancedBox t={t} />}
+
+          {(t.validation || t.confluence) && <SetupsBox t={t} px={px} />}
 
           {t.indicator_library && t.indicator_library.length > 0 && (
             <details className="text-xs">

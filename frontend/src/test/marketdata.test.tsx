@@ -465,6 +465,53 @@ describe("Technical analysis panel", () => {
     expect(screen.getByText("market breadth: unavailable")).toBeInTheDocument();
   });
 
+  it("shows setups with their validation label, the event study and group agreement", async () => {
+    const setup = {
+      module: "setups", name: "breakout long", kind: "rule", status: "provisional" as const,
+      detected_at: "2026-10-20T00:00:00+00:00", confirmed_at: null, direction: "bullish" as const,
+      invalidation: "a close back below the broken level", invalidation_price: 95,
+      details: {
+        family: "breakout", side: "long", entry_reference: 100, entry_zone: [99, 101],
+        targets: [{ price: 110, method: "zone" }], reward_to_risk: 2, reward_to_risk_after_costs: 1.8,
+        horizon_bars: 20, expires_in_bars: 2, supporting: ["momentum"], contradicting: [],
+        validation: { label: "none", n: 40 }, notes: ["No fill is assumed"],
+      },
+    };
+    const t: Technical = {
+      ...technical,
+      modules: [{ module: "setups", availability: "available", reason: null, findings: [setup] }],
+      validation: {
+        availability: "available", horizon_bars: 20, tests: 8, lookahead: { checked: true, identical: true },
+        results: [
+          { family: "breakout", direction: "long", label: "none", n: 40, net_mean: 0.012,
+            net_mean_ci95: [-0.01, 0.03], win_rate: 0.55, win_rate_ci95: [0.4, 0.69], p_holm: 1 },
+          { family: "breakout", direction: "short", label: "not_applicable", reason: "no shorting" },
+        ],
+      },
+      confluence: {
+        groups: [{ group: "trend", vote: "bullish", families: ["moving_average"] },
+                 { group: "relative", vote: "unavailable", families: ["relative_strength"] }],
+        bullish: 1, bearish: 0, neutral: 0, unavailable: 1, note: "",
+      },
+    };
+    mockFetch((url) => {
+      if (url.startsWith("/api/health")) return [200, healthy];
+      if (url.endsWith("/capabilities")) return [200, cryptoCaps];
+      if (url.includes("/analysis/technical")) return [200, t];
+      if (url.includes("/analysis/mtf")) return [200, mtf];
+      if (url.includes("/bars")) return [200, series()];
+      if (url.startsWith("/api/instruments/7")) return [200, inst];
+      return [404, { detail: "Not found" }];
+    });
+    renderWithProviders(<App />, "/instruments/7");
+    const row = await screen.findByText(/R:R after costs 1.8 · validation/);
+    expect(row).toHaveTextContent(/validation none · families for\/against 1\/0 · expires in 2 bars/);
+    expect(screen.getByText(/Holm over 8 tests, look-ahead check passed/)).toBeInTheDocument();
+    expect(screen.getByText("1.20% (-1.00%, 3.00%)")).toBeInTheDocument();
+    expect(screen.getByText("not applicable")).toBeInTheDocument();
+    expect(screen.getByText(/Agreement by family group/)).toBeInTheDocument();
+  });
+
   it("contains a malformed analysis response instead of crashing the page", async () => {
     mockFetch((url) => {
       if (url.startsWith("/api/health")) return [200, healthy];
