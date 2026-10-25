@@ -278,6 +278,8 @@ def chain(
             "iv_status": {k: x["status"] for k, x in (v.get("iv") or {}).items() if x},
             "greeks_per_contract": v.get("greeks_per_contract"),
             "lower_bound": v.get("lower_bound"),
+            "spot": v.get("spot"),
+            "rate_cc": v.get("rate_cc"),
         }
         rows.append(row)
         by_key.setdefault((o.expiry_date, o.strike), {})[o.option_right] = (o, v)

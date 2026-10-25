@@ -10,9 +10,11 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import joinedload
 
+from app.analysis.findings import plain
+from app.api.marketdata import AdapterFor
 from app.config import get_settings
 from app.db import SessionDep
-from app.derivatives import bsm, tse_options, valuation
+from app.derivatives import bsm, history, tse_options, valuation, volatility
 from app.derivatives import rates as rt
 from app.derivatives.iv import implied_vol
 from app.derivatives.quotes import mid
@@ -290,3 +292,37 @@ def bsm_calculator(body: BsmIn) -> dict:
         if res.value["implied_vol"]["status"] != "converged":
             res.degrade("analysis_incomplete", res.value["implied_vol"]["reason"])
     return res.to_dict()
+
+
+def _underlying(session, instrument_id: int) -> Instrument:
+    inst = session.get(Instrument, instrument_id, options=[joinedload(Instrument.venue)])
+    if inst is None:
+        raise HTTPException(404, "Instrument not found")
+    if inst.instrument_type == InstrumentType.OPTION:
+        raise HTTPException(422, "give the underlying instrument, not an option contract")
+    return inst
+
+
+@router.post("/instruments/{instrument_id}/options/history", response_model=dict[str, Any])
+def refresh_option_history(
+    instrument_id: int, session: SessionDep, get: TsetmcGet, adapter_for: AdapterFor
+) -> dict:
+    """Daily bars of the underlying and its live contracts, and past IRR-TBILL curves. Slow:
+    about one second per contract."""
+    inst = _underlying(session, instrument_id)
+    try:
+        return history.refresh(session, inst, adapter_for, get)
+    except AdapterError as exc:
+        session.rollback()
+        raise HTTPException(502, f"TSETMC history failed: {exc}") from exc
+
+
+@router.get("/instruments/{instrument_id}/options/volatility", response_model=dict[str, Any])
+def option_volatility(
+    instrument_id: int, session: SessionDep, as_of: datetime | None = None, user_rate: bool = False
+) -> dict:
+    """Smiles (with SVI fits), term structure, realized vs implied and IV history."""
+    inst = _underlying(session, instrument_id)
+    if as_of is not None and as_of.tzinfo is None:
+        as_of = as_of.replace(tzinfo=UTC)
+    return plain(volatility.report(session, inst, as_of, user_rate))

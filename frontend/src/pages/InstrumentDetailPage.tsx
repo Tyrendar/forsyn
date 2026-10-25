@@ -4,6 +4,7 @@ import { Link, useParams } from "react-router";
 import { AnalystsPanel } from "@/components/AnalystsPanel";
 import { DisclosuresPanel } from "@/components/DisclosuresPanel";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
+import { OptionsPanel } from "@/components/OptionsPanel";
 import { type ChartLevel, type ChartMarker, type Overlay, PriceChart } from "@/components/PriceChart";
 import { QuantPanel } from "@/components/QuantPanel";
 import { TechnicalPanel } from "@/components/TechnicalPanel";
@@ -376,6 +377,11 @@ export function InstrumentDetailPage() {
       {quant.data && (
         <ErrorBoundary key={`q-${tf}`} label="Risk statistics">
           <QuantPanel q={quant.data} />
+        </ErrorBoundary>
+      )}
+      {i && ["TSE", "IFB"].includes(i.venue.code) && i.instrument_type !== "option" && (
+        <ErrorBoundary label="Options">
+          <OptionsPanel id={id} />
         </ErrorBoundary>
       )}
       {hasBars && (

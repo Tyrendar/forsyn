@@ -2160,7 +2160,7 @@ Plan approved 2026-10-25 with defaults:
   the quoted spreads).
 - No UI yet (planned with the smile/term-structure views in Q-3).
 
-**Next: Q-3, volatility analytics.** Acceptance criteria:
+**Q-3 acceptance criteria (as set after Q-2):**
 - Realized volatility (close-to-close, Parkinson, Yang-Zhang, reusing `indicators.py`) at
   horizons matched to each expiry.
 - **IV history:**
@@ -2179,6 +2179,119 @@ Plan approved 2026-10-25 with defaults:
   - raw quotes never overwritten.
 - A UI: chain table with IVs and flags, a smile chart and a term-structure chart.
 - Real-data run on TSE chains, recording how many expiries meet the coverage rules.
+
+### Q-3: Volatility analytics (2026-10-25)
+
+**Built**
+- `derivatives/volatility.py`:
+  - **Realized volatility:** close-to-close, Parkinson and Yang-Zhang over trading days
+    matched to each expiry (minimum 10), with the share of single-price bars.
+  - **Close-based IV history:**
+    - per traded option-day, against the same-day underlying close and that day's curve (at
+      most 7 days old);
+    - days before the underlying's last price adjustment are excluded;
+    - the daily series is the nearest-ATM contract of the nearest expiry with at least 7 days
+      left (varying tenor).
+  - **IV statistics:** rank and percentile, with their definitions in the output.
+  - **Smiles:**
+    - out-of-the-money side per strike; forward moneyness;
+    - quality rule: both bid and ask IVs converge, within 25 vol points;
+    - ATM IV by interpolation, OLS skew, quadratic curvature, 25-delta RR/BF in delta space.
+  - **Term structure:** shape, slope, front-back spread and the total-variance (calendar)
+    condition.
+- `derivatives/svi.py`:
+  - raw SVI on total variance; bounded least squares from 6 deterministic starts;
+  - one outlier pass;
+  - coverage rule (at least 5 strikes on both sides of the forward);
+  - Gatheral's g(k) butterfly check and a calendar check across fitted expiries;
+  - statuses fitted / rejected / not_fitted / failed.
+- `rates.bill_history`: past IRR-TBILL curves from the daily official closes of
+  currently-listed bills.
+  - At least 3 bills per day; stored days are not overwritten.
+  - Survivorship gap recorded: bills matured since are missing.
+- `derivatives/history.py`: refreshes the underlying's daily bars, every live contract's daily
+  bars and the past curves. `POST /api/instruments/{id}/options/history`.
+- `GET /api/instruments/{id}/options/volatility`: report per underlying, point-in-time on
+  `as_of`.
+- **Quant evidence:**
+  - a second options line: nearest usable smile, matched realized vol, skew, SVI status
+    counts, term shape, IV rank/percentile;
+  - the chain line no longer quotes unfiltered ATM IVs, so the pack carries one ATM figure.
+- **UI:** `OptionsPanel` on TSE/IFB underlyings: expiry table, smile and term-structure SVG
+  charts (no new dependency), IV history line, collapsible chain with quotes, IVs and flags,
+  sync and history buttons.
+
+**Real data (dev DB, 2026-10-25)**
+- **All 26 underlyings, 62 expiries** (about 2 s per underlying):
+  - SVI: 8 fitted (RMSE 0.5-4.2 vol points, no butterfly arbitrage), 6 rejected (poor fit,
+    butterfly arbitrage), 46 not fitted (too few quality strikes), 2 failed;
+  - 25-delta RR/BF computable for 9 expiries;
+  - strikes excluded from smiles: 1,173 without a midpoint IV, 57 with a one-sided IV, 120
+    with an IV spread above 25 points;
+  - term structure: 8 upward, 6 inverted, 12 with fewer than two usable expiries.
+- **تاصیکو history load:** 88 contracts and 533 option bars in 121 s.
+  - 3,425 past curve points over 582 days (104 days skipped with fewer than 3 bills).
+  - IV history: 539 points, 25 days. 129 points before the 2026-09-14 adjustment were
+    excluded; 76 trades were below the no-arbitrage bound.
+- **خودرو (through the UI):**
+  - 31- and 66-day smiles fitted (2.2 vol points); the 3-day smile rejected;
+  - realized 31-37% vs ATM IV 53-80%;
+  - IV history 58 days, current 47.9%, rank 0.08, percentile 0.02.
+- **Fixed after seeing real output:**
+  - SVI fits with 66-point errors or butterfly arbitrage were labelled "fitted"; that status
+    now requires a good, arbitrage-free fit;
+  - smiles built from ultra-wide midpoints, hence the quality rule;
+  - the panel labelled the valuation time "Snapshot … UTC" while it was Tehran time;
+  - two different ATM IVs in the evidence pack;
+  - the price chart was not refreshed after a history load.
+
+**Tests (executed 2026-10-25)**
+- Backend: 450 passed, 5 skipped, on SQLite and on PostgreSQL (sequential runs); ruff clean.
+- New in `tests/test_derivatives_volatility.py` (10 tests):
+  - realized vol recovering a planted sigma;
+  - IV rank vs percentile;
+  - smile slope, ATM, OTM choice, RR/BF (zero for a flat smile), and the quality filter;
+  - term structure and calendar violations;
+  - SVI parameter recovery, outlier drop without altering quotes, coverage, and rejection of
+    the Gatheral-Jacquier butterfly-arbitrage example;
+  - the SVI calendar check;
+  - historical bill curves (skips stored days and thin days);
+  - IV history recovering 4 planted IVs point-in-time, with curve availability and the
+    corporate-action exclusion;
+  - the report and API; the history refresh with a stub adapter.
+- Frontend: 43 passed (2 new, options panel); `tsc` clean; build OK.
+- Checked in the browser on خودرو, including the history load.
+
+**Limitations**
+- **Thin TSE chains:** most expiries have too few quality strikes for a smile fit, and
+  after-hours snapshots have the widest spreads.
+- **IV history is close-based:** last trades of illiquid contracts against the underlying's
+  last trade, with tenor varying day to day. It is not a constant-maturity series and not a
+  quote history.
+- **Survivorship:** expired contracts and matured bills are missing from history, so earlier
+  periods are thinner.
+- **IV-RV comparisons:** these are descriptive. Realized volatility is not a forecast
+  (forecasting is Q-6).
+- **Speed:** the volatility report recomputes everything per call (about 2 s); history loading
+  takes about 1 s per contract.
+
+**Next: Q-4, alternative pricing models.** Acceptance criteria:
+- Black-76 for options on futures/forwards: known values, put-call parity on forwards.
+- Cox-Ross-Rubinstein binomial and a trinomial tree:
+  - European values converging to BSM as steps grow (with the error reported);
+  - American exercise with the early-exercise boundary;
+  - known discrete cash dividends (escrowed model);
+  - known American put values (e.g. Haug).
+- Monte Carlo (seeded):
+  - standard errors and 95% CIs;
+  - antithetic and control variates (BSM as control) with measured variance reduction;
+  - Asian and barrier payoffs as research tools only (no such contracts are listed).
+- Model selection extended:
+  - American contracts → tree (indicative or valid by the same rules);
+  - futures underlyings → Black-76;
+  - recorded model, steps, convergence and alternatives.
+- Tests for every engine; a real-data comparison of tree vs BSM on TSE contracts (identical
+  for European exercise, as a consistency check).
 
 ## Next step
 

@@ -334,7 +334,8 @@ parameters are fixed in advance and never fitted to the data being evaluated.
 ## Derivatives inputs (options and rates)
 
 The quantitative engine is being extended to derivatives in milestones (see
-[PROJECT_STATUS.md](PROJECT_STATUS.md)). Q-1 added the inputs, Q-2 the pricing core.
+[PROJECT_STATUS.md](PROJECT_STATUS.md)). Q-1 added the inputs, Q-2 the pricing core, Q-3
+volatility analytics.
 
 - **TSE/IFB options:** `POST /api/derivatives/tse/sync` stores option contracts from TSETMC's
   option market watch. Each is linked to its underlying by the exchange's instrument code,
@@ -384,6 +385,33 @@ The quantitative engine is being extended to derivatives in milestones (see
   the underlying's trading cost. A discrepancy is reported as such, not as an arbitrage.
 - **Quant analyst:** gets a one-line options summary (counts, ATM midpoint IV by expiry,
   parity result and caveats), never the chain.
+
+**Volatility (Q-3).** The instrument page of a TSE/IFB underlying has an **Options and
+volatility** panel. Its buttons, "Sync option quotes" and "Load IV history", fetch from TSETMC.
+- **Per expiry:**
+  - number of strikes passing the quote-quality rule: both bid and ask give an IV, and they
+    are within 25 vol points;
+  - ATM IV, interpolated at forward moneyness 0;
+  - realized volatility over a window matched to the expiry (close-to-close, Parkinson,
+    Yang-Zhang);
+  - IV minus realized, skew slope dIV/dk, and the 25-delta risk reversal / butterfly when both
+    wings exist.
+- **SVI fit:**
+  - status `fitted` (RMSE at most 5 vol points, no butterfly arbitrage);
+  - `rejected` (kept only for diagnosis);
+  - `not_fitted` (fewer than 5 strikes on both sides of the forward).
+  - Quotes are never replaced by fitted values.
+- **Term structure:** shape, slope and whether ATM total variance increases with maturity
+  (the calendar check). Small charts show the smile and the term structure.
+- **IV history (close-based):**
+  - each day an option traded, its last trade against the underlying's last trade that day;
+  - that day's IRR-TBILL curve, rebuilt from treasury-bill closes (at most 7 days old);
+  - days before the underlying's last price adjustment are excluded (strikes are adjusted at
+    corporate actions).
+  - IV rank = (current − min) / (max − min); IV percentile = share of earlier days below
+    current. The two are distinct.
+- **API:** `GET /api/instruments/{id}/options/volatility?as_of=`,
+  `POST /api/instruments/{id}/options/history` (about one second per contract).
 
 ## AI providers (LLM infrastructure)
 

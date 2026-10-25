@@ -30,7 +30,7 @@ from sqlalchemy.orm import Session
 from app.derivatives.quotes import TEHRAN
 from app.marketdata.service import upsert
 from app.models import RatePoint
-from app.persian import normalize_fa
+from app.persian import normalize_fa, parse_deven
 
 FACE_IRR = 1_000_000.0
 MIN_TENOR_DAYS = 7
@@ -321,3 +321,57 @@ def load_curve(
     if not pillars:
         return None, f"{name} on {as_of} has no usable pillar"
     return Curve(name, ccy, pts[0].kind, as_of, pts[0].source, pillars), None
+
+
+def bill_history(
+    get: Callable[[str], object], now: datetime, have: set[date], min_bills: int = 3
+) -> tuple[list[dict], dict]:
+    """Past IRR-TBILL curves from the daily official closes of the bills listed today.
+
+    Only bills still listed are available, so curves of earlier dates lack the bills that have
+    matured since (fewer short pillars further back): a survivorship gap, recorded in
+    `detail`. Dates already stored (`have`) and dates with fewer than `min_bills` usable bills
+    are skipped. Basis: official close (no historical bid/ask)."""
+    today = now.astimezone(TEHRAN).date()
+    current, skipped = bill_points(get, now)
+    by_day: dict[date, list[dict]] = {}
+    for p in current:
+        code = p["detail"]["ins_code"]
+        rows = (get(f"ClosingPrice/GetClosingPriceDailyList/{code}/0") or {}).get(
+            "closingPriceDaily", []
+        )
+        for r in rows:
+            d = parse_deven(r["dEven"])
+            px = r.get("pClosing") or None
+            tenor = (p["maturity"] - d).days
+            if d >= today or d in have or not px or not 0.3 * FACE_IRR < px < FACE_IRR:
+                continue
+            if tenor < MIN_TENOR_DAYS:
+                continue
+            r_cc = math.log(FACE_IRR / px) / (tenor / 365)
+            by_day.setdefault(d, []).append(
+                _point(
+                    "IRR-TBILL",
+                    "IRR",
+                    "market",
+                    d,
+                    p["maturity"],
+                    r_cc,
+                    "TSETMC treasury bills",
+                    now,
+                    {
+                        "bill": p["detail"]["bill"],
+                        "ins_code": code,
+                        "price": px,
+                        "basis": "official close (historical)",
+                        "survivorship": "only bills still listed today",
+                    },
+                )
+            )
+    out = []
+    for pts in by_day.values():
+        if len(pts) < min_bills:
+            skipped["too_few_bills"] = skipped.get("too_few_bills", 0) + 1
+            continue
+        out += pts
+    return out, skipped

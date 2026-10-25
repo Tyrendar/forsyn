@@ -914,6 +914,77 @@ async function post<T>(path: string, body: unknown, method: "POST" | "PUT" = "PO
 const get = <T>(path: string, params?: Record<string, string | undefined>) =>
   request<T>("GET", path, params);
 
+export interface SmilePoint { strike: number; right: string; k: number; iv: number; delta: number; otm: boolean }
+
+export interface SviFit {
+  status: "fitted" | "rejected" | "not_fitted" | "failed";
+  reason?: string;
+  rmse_iv?: number;
+  flags?: string[];
+  butterfly_ok?: boolean;
+  fit_k_range?: [number, number];
+  fitted_iv?: { k: number; iv: number }[];
+  dropped?: { k: number; iv: number }[];
+}
+
+export interface VolExpiry {
+  expiry: string;
+  days: number;
+  T_years: number;
+  smile: {
+    n: number;
+    points: SmilePoint[];
+    atm_iv?: number | null;
+    atm_basis?: string | null;
+    skew_slope?: number;
+    curvature?: number;
+    rr25?: number;
+    bf25?: number;
+    excluded?: Record<string, number>;
+  };
+  svi: SviFit;
+  realized: { available: boolean; reason?: string; window_days?: number; close_to_close?: number;
+              parkinson?: number | null; yang_zhang?: number | null; note?: string | null };
+  atm_iv_minus_realized?: number;
+}
+
+export interface VolReport {
+  symbol: string;
+  as_of: string;
+  rate_curve: { curve?: string; kind?: string; available?: boolean; reason?: string };
+  expiries: VolExpiry[];
+  term_structure: { n: number; shape?: string; slope_per_year?: number; front_back?: number;
+                    total_variance_increasing?: boolean; reason?: string };
+  calendar_svi: { checked: boolean; ok?: boolean; reason?: string };
+  iv_stats: { available: boolean; reason?: string; n?: number; current?: number; rank?: number | null;
+              percentile?: number; min?: number; median?: number; max?: number; definition?: string };
+  iv_history: { series: { date: string; iv: number; symbol: string; T_years: number }[];
+                excluded_before?: string | null; basis?: string };
+  notes: string[];
+}
+
+export interface ChainRow {
+  id: number;
+  symbol: string;
+  right: "call" | "put";
+  strike: number;
+  expiry: string;
+  status: string;
+  quotes: { bid: number | null; ask: number | null; mid: number | null; last?: number } | null;
+  quote_flags: string[] | null;
+  iv: Record<string, number | null>;
+  greeks_per_contract: { delta: number | null; gamma: number | null; vega_pct: number | null;
+                         theta_day: number | null } | null;
+}
+
+export interface ChainValuation {
+  as_of: string;
+  contracts: ChainRow[];
+  parity: { expiry: string; strike: number; consistent: boolean; gap_beyond_costs: number }[];
+  status_counts: Record<string, number>;
+  notes: string[];
+}
+
 export const api = {
   health: () => request<Health>("GET", "/health", undefined, [503]),
   instruments: (q?: string, assetClass?: AssetClass) =>
@@ -997,6 +1068,10 @@ export const api = {
     post<{ settings: RiskSettings; required: string[] }>("/risk/settings", body, "PUT"),
   buildPlan: (id: number) => request<TradePlanRow>("POST", `/instruments/${id}/trade-plan`),
   tradePlans: (id: number) => get<TradePlanRow[]>(`/instruments/${id}/trade-plans`, { limit: "1" }),
+  optionVolatility: (id: number) => get<VolReport>(`/instruments/${id}/options/volatility`),
+  optionChain: (id: number) => get<ChainValuation>(`/instruments/${id}/options/valuation`),
+  syncOptions: () => request<Record<string, unknown>>("POST", "/derivatives/tse/sync"),
+  optionHistory: (id: number) => request<Record<string, unknown>>("POST", `/instruments/${id}/options/history`),
   checkCodal: () => request<VenueCheck>("POST", "/disclosures/check"),
   disclosures: (id: number) =>
     get<{ items: Disclosure[]; source: string; note: string }>(`/instruments/${id}/disclosures`),

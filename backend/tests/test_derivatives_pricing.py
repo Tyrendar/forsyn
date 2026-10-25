@@ -344,6 +344,7 @@ def test_api_valuation_and_calculator(client, session, seeded) -> None:
 def test_quant_pack_summarises_options_without_the_chain(session, seeded) -> None:
     market(session, seeded)
     p = quant_pack(session, seeded["foolad"])
-    (item,) = [e.statement for e in p.items if e.source == "calc:options"]
-    assert "2 live contracts" in item and "not forecasts" in item and "ATM midpoint IV" in item
+    item, vol = [e.statement for e in p.items if e.source == "calc:options"]
+    assert vol.startswith("Option volatility") and "SVI fits" in vol
+    assert "2 live contracts" in item and "not forecasts" in item and "parity" in item
     assert len(item) < 700

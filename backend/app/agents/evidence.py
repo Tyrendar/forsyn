@@ -981,25 +981,55 @@ def _option_items(session: Session, pack: EvidencePack, inst: Instrument) -> Non
             pack.missing.append("Options: contracts listed but no quote snapshot stored.")
         return
     two = sum(1 for x in rows if x["quotes"].get("bid") and x["quotes"].get("ask"))
-    atm = (
-        "; ".join(
-            f"{a['expiry']} ({a['T_years'] * 365:.0f}d) {_pct(a['iv_mid'])} "
-            f"(K {_f(a['strike'], 6)} {a['right']})"
-            for a in c["atm"][:3]
-        )
-        or "none"
-    )
     par = c["parity"]
     ok = sum(1 for x in par if x["consistent"])
     curve = c["rate_curve"]
     status = ", ".join(f"{k} {v}" for k, v in sorted(c["status_counts"].items()))
+    # ATM IV is reported once, by the volatility item, from quality-filtered strikes only
     pack.add("Q", f"Options on this underlying: {len(c['contracts'])} live contracts, {two} with "
-             f"two-sided quotes (latest snapshot); valuation status {status}. ATM midpoint IV "
-             f"(Black-Scholes-Merton, European exercise unverified, q = 0 assumed, rate "
-             f"{curve.get('curve')} {curve.get('kind')}): {atm}. Put-call parity within bid/ask "
-             f"and underlying costs: {ok} of {len(par)} strikes with two-sided pairs. IVs are "
-             "model readings of quotes, not forecasts or executable levels.",
+             f"two-sided quotes (latest snapshot); valuation status {status} (Black-Scholes-"
+             f"Merton, European exercise unverified, q = 0 assumed, rate {curve.get('curve')} "
+             f"{curve.get('kind')}). Put-call parity within bid/ask and underlying costs: {ok} "
+             f"of {len(par)} strikes with two-sided pairs. IVs are model readings of quotes, "
+             "not forecasts or executable levels.",
              "calc:options", c["as_of"])  # fmt: skip
+    _option_vol_items(session, pack, inst)
+
+
+def _option_vol_items(session: Session, pack: EvidencePack, inst: Instrument) -> None:
+    """Smile, term structure, realized vs implied and IV history, in one line."""
+    from app.derivatives.volatility import report
+
+    r = report(session, inst)
+    exp = [e for e in r["expiries"] if e["smile"].get("atm_iv")]
+    parts = []
+    if exp:
+        e = exp[0]
+        rv = e["realized"]
+        parts.append(f"nearest expiry with a usable smile {e['expiry']} ({e['days']}d): ATM IV "
+                     f"{_pct(e['smile']['atm_iv'])} ({e['smile']['atm_basis']}, "
+                     f"{e['smile']['n']} strikes)")  # fmt: skip
+        if rv.get("available"):
+            parts.append(f"realized vol over the matching {rv['window_days']} days "
+                         f"{_pct(rv['close_to_close'])} close-to-close")  # fmt: skip
+        if e["smile"].get("skew_slope") is not None:
+            parts.append(f"skew slope dIV/dk {_f(e['smile']['skew_slope'], 3)}")
+    svi = {}
+    for e in r["expiries"]:
+        svi[e["svi"]["status"]] = svi.get(e["svi"]["status"], 0) + 1
+    parts.append("SVI fits " + ", ".join(f"{k} {v}" for k, v in sorted(svi.items())))
+    ts = r["term_structure"]
+    if ts.get("shape"):
+        parts.append(f"term structure {ts['shape']} across {ts['n']} expiries")
+    st = r["iv_stats"]
+    if st.get("available"):
+        parts.append(f"close-based IV history ({st['n']} days, varying tenor): rank "
+                     f"{_f(st['rank'], 2)}, percentile {_f(st['percentile'], 2)}")  # fmt: skip
+    else:
+        pack.missing.append(f"Option IV history: {st.get('reason')}")
+    pack.add("Q", "Option volatility (strikes need converged bid and ask IVs within 25 vol "
+             "points; descriptive, not forecasts): " + "; ".join(parts), "calc:options",
+             r["as_of"])  # fmt: skip
 
 
 def _multiple_testing(pack: EvidencePack, trials, ppy, at) -> None:
