@@ -60,8 +60,12 @@ in [docs/DATA_SOURCES.md](docs/DATA_SOURCES.md).
 
 ```powershell
 cd backend;  .venv\Scripts\python -m pytest     # SQLite by default; set TEST_DATABASE_URL for Postgres
-cd frontend; npm test; npm run build
+cd backend;  .venv\Scripts\ruff check app tests; .venv\Scripts\ruff format --check app tests
+cd frontend; npm test; npm run lint; npm run build
 ```
+
+Run the SQLite and PostgreSQL suites one after the other, not at the same time: parallel runs
+contend for the same temporary files on Windows.
 
 ## Environment variables
 
@@ -122,11 +126,11 @@ display, Solar Hijri dates and Codal disclosures.
 
 ## Technical analysis
 
-Each instrument page shows a deterministic technical summary (no LLM): trend and momentum states
-with evidence, timeframe agreement, ATR and realized volatility, support/resistance clusters,
-20-bar breakouts (confirmed/failed/pending), relative strength vs a benchmark (BTC for crypto,
-SPY for US stocks/ETFs) and liquidity. The chart can overlay SMA 20/50/200, Bollinger bands, S/R
-lines, breakout markers and an RSI pane. API: `GET /api/instruments/{id}/analysis/technical` and
+Each instrument page shows a deterministic technical analysis (no LLM). Conclusions come first
+(data quality, trend and momentum, regime, structure, zones); patterns, setups, the event study
+and the indicator library open on demand. The chart can overlay SMA 20/50/200, Bollinger bands,
+S/R lines, breakout markers and an RSI pane. Relative strength uses a benchmark: BTC for
+crypto, SPY for US stocks and ETFs. API: `GET /api/instruments/{id}/analysis/technical` and
 `/analysis/mtf`.
 
 At a glance, every report carries:
@@ -168,15 +172,16 @@ degraded data.
 **Weekly and monthly** trends are built from stored daily bars, using **completed periods
 only**. Weeks are Mon-Sun, or Sat-Fri for Tehran.
 
-**Indicator library** (49 values, grouped into families). Indicators in one family are never
-counted as independent confirmations:
+**Indicator library** (about 60 values, fewer without volume, grouped into families).
+Indicators in one family are never counted as independent confirmations:
 - moving averages: WMA, HMA, DEMA, TEMA, VWMA, KAMA, ALMA, slopes;
 - trend strength: Aroon, efficiency ratio, regression;
 - trailing lines: Supertrend, Parabolic SAR;
 - channels: Ichimoku, Donchian, Keltner;
 - oscillators: Stochastic, StochRSI, Williams %R, Ultimate, CCI, Fisher;
 - momentum: PPO, TSI, TRIX, DPO, RVI, Awesome;
-- volatility: Parkinson, Garman-Klass, Rogers-Satchell, Yang-Zhang, downside, gap, jumps.
+- volatility: Parkinson, Garman-Klass, Rogers-Satchell, Yang-Zhang, downside, gap, jumps;
+- volume flow: see **Volume** below.
 
 Formulas are checked by hand and against the `ta` library. Parabolic SAR follows Wilder: the
 SAR is clamped to the prior two bars before testing for a reversal.
@@ -185,9 +190,12 @@ SAR is clamped to the prior two bars before testing for a reversal.
 is reported as *provisional*. HH/HL/LH/LL labels and BOS/CHOCH breaks use only swings confirmed
 before the breaking bar.
 
-**Zones.** Support and resistance zones merge levels from four families: swings, prior
-week/month (or day) highs/lows with floor pivots, 365-day and stored-history extremes, and
-SMA50/200. Each zone reports:
+**Zones.** Support and resistance zones merge levels from five families:
+- swings;
+- prior week/month (or day) highs/lows, with floor pivots;
+- 365-day and stored-history extremes;
+- SMA50/200;
+- volume-based levels (anchored VWAPs, estimated profile levels). Each zone reports:
 - touches, mean reaction (ATR), breaks and retests held/failed;
 - the number of independent families;
 - an invalidation level.
@@ -222,7 +230,8 @@ no current source provides quotes, an order book or trades. FX and TGJU have no 
 their VWAP, profile and volume flow are unavailable too.
 
 **Patterns and price behaviour.** All are deterministic rules with a status and an invalidation
-level. None is treated as predictive until it has been evaluated (TA-6).
+level. None is treated as predictive: pattern names are not validated, only the signal
+families in **Setups and validation** below are evaluated.
 - **Candlesticks** (32 patterns): geometry thresholds and prior-trend context from bars before
   the pattern. Limit-locked bars never form a pattern. A pattern is confirmed by a close beyond
   its extreme within 3 bars; otherwise it fails or expires.
@@ -304,8 +313,10 @@ look-ahead check recomputes them on a truncated history and must match.
 - **Survivorship:** results describe one surviving instrument. Delisted instruments are not in
   the database.
 
-Thresholds (pivots, levels, breakouts, ADX/RSI labels, quality checks) can be overridden with
-`FORSYN_TECHNICAL_CONFIG`. Every report carries a calculation version and a config hash.
+Thresholds can be overridden with `FORSYN_TECHNICAL_CONFIG`: pivots, levels, breakouts,
+ADX/RSI labels, quality checks, pattern tolerances, Elliott degrees, and setup and validation
+parameters. Every report carries a calculation version and a config hash. Setup and validation
+parameters are fixed in advance and never fitted to the data being evaluated.
 
 ## Quantitative analysis and backtesting
 
@@ -365,12 +376,15 @@ on Llama, board on gpt-oss. The defaults are also editable on the AI providers p
 On an instrument page, **Run AI analysts** starts three independent analysts (technical,
 quantitative, fundamental). Each one:
 - receives only its own **evidence pack** computed by code: indicators, levels, ATR reference
-  levels, risk statistics, backtests with walk-forward results, corporate actions, Codal
-  filings and real (USD) returns;
+  levels, setups with their validation, risk statistics, backtests with walk-forward results,
+  corporate actions, Codal filings and real (USD) returns. The technical pack is bounded to
+  about 14,000 characters, and anything left out is listed as omitted;
 - must cite evidence ids for every claim. Deterministic guards reject reports that cite
   non-existent evidence, use numbers that don't appear in the evidence, mention timeframes
-  without data, or place stops/targets on the wrong side of their stated bias. A rejected
-  report gets one repair round, then the next model;
+  without data, or place stops/targets on the wrong side of their stated bias. The technical
+  analyst also may not call anything an "edge" unless the event study labels a signal family
+  *demonstrated*, and an entry built on a live setup must state that setup's validation
+  label. A rejected report gets one repair round, then the next model;
 - records the exact evidence, prompt version and model used. Identical inputs reuse the stored
   report.
 
@@ -454,7 +468,8 @@ recomputes risk and reward-to-risk itself, and can veto any plan. It checks:
 - stop validity, target direction and reward-to-risk;
 - risk per trade, position size, leverage, exposure and liquidity.
 
-Nothing is executed. Paper trading comes next, and live trading is not implemented.
+Nothing is sent to a broker. An approved plan can be paper-traded (below); live trading is
+not implemented.
 
 ## Paper trading and monitoring
 
