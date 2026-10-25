@@ -335,7 +335,7 @@ parameters are fixed in advance and never fitted to the data being evaluated.
 
 The quantitative engine is being extended to derivatives in milestones (see
 [PROJECT_STATUS.md](PROJECT_STATUS.md)). Q-1 added the inputs, Q-2 the pricing core, Q-3
-volatility analytics, Q-4 alternative pricing models.
+volatility analytics, Q-4 alternative pricing models, Q-5 option strategies.
 
 - **TSE/IFB options:** `POST /api/derivatives/tse/sync` stores option contracts from TSETMC's
   option market watch. Each is linked to its underlying by the exchange's instrument code,
@@ -432,6 +432,38 @@ Calculators on caller-supplied inputs:
   - seeded GBM; European, Asian or barrier payoffs (the last two are research only);
   - antithetic and control variates;
   - standard error, 95% CI and the measured variance-reduction factor.
+
+**Option strategies (Q-5).** Below the options panel, **Option strategies** builds a template on
+the listed contracts.
+- **Templates:**
+  - single calls and puts;
+  - covered call, protective put;
+  - the four verticals;
+  - straddle, strangle, call butterfly, iron condor;
+  - call and put calendars.
+  - Any template can be reversed (short).
+- **Defaults:** the nearest expiry and the strikes around the spot.
+- **Entry prices:** executable by default (buy at the ask, sell at the bid). A missing side makes
+  the strategy `unavailable`; the midpoint is used only when chosen, and labelled
+  `indicative`.
+- **Results:**
+  - net premium and maximum profit/loss (or unbounded);
+  - breakevens (exact for one expiry; model-dependent for calendars);
+  - a P&L chart at expiry and today;
+  - position Greeks in rials;
+  - a scenario grid of spot shocks x volatility shifts x days, fully repriced with each leg's
+    own model and midpoint IV.
+- **TSE checks:**
+  - whole contracts, and size against the best-level quantity;
+  - no short stock;
+  - today's price band from TSETMC: entry prices within the band, and the sessions a scenario
+    move needs.
+- **Not modelled:** option commissions (none unless you give `option_fee_bps`), margin, and
+  exit/exercise costs.
+- **API:**
+  - `GET /api/strategies/templates`;
+  - `POST /api/instruments/{id}/strategies` (a template or explicit legs);
+  - `POST /api/strategies/analyze` (a calculator on your own prices and volatilities).
 
 ## AI providers (LLM infrastructure)
 

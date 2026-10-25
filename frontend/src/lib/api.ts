@@ -978,6 +978,7 @@ export interface ChainRow {
   /** value added if the contract were American (exercise style unverified); lattice estimate */
   american_premium?: number | null;
   model?: string | null;
+  spot?: number | null;
 }
 
 export interface ChainValuation {
@@ -986,6 +987,68 @@ export interface ChainValuation {
   parity: { expiry: string; strike: number; consistent: boolean; gap_beyond_costs: number }[];
   status_counts: Record<string, number>;
   notes: string[];
+}
+
+export interface StrategyTemplate {
+  strikes: number;
+  expiries: number;
+  legs: { kind: string; right: string | null; ratio: number }[];
+}
+
+export interface StrategyIn {
+  template: string;
+  strikes: number[];
+  expiries: string[];
+  qty: number;
+  direction: "long" | "short";
+  basis: "executable" | "mid";
+  option_fee_bps?: number | null;
+  check_limits?: boolean;
+}
+
+export interface StrategyLeg {
+  kind: "option" | "underlying";
+  symbol: string;
+  qty: number;
+  right?: string;
+  strike?: number;
+  expiry?: string;
+  entry?: number;
+  entry_basis?: string;
+  sigma?: number | null;
+  fee?: number;
+  american_premium?: number | null;
+  quotes?: { bid: number | null; ask: number | null; mid: number | null } | null;
+}
+
+export interface StrategyResult {
+  status: string;
+  reason: string | null;
+  warnings: string[];
+  assumptions: string[];
+  value: {
+    legs: StrategyLeg[];
+    basis: string;
+    spot?: number;
+    premium?: { net_option_premium: number; type: string; fees: number; entry_cost: number };
+    expiry?: {
+      at_years: number; basis: string; exact: boolean; breakevens: number[];
+      max_profit: number | null; max_loss: number | null;
+      unbounded_profit: boolean; unbounded_loss: boolean;
+    };
+    chart?: { spot: number[]; at_expiry: number[]; today: number[] | null; today_reason?: string };
+    greeks?: Record<string, number> | null;
+    scenarios?: {
+      spot_shocks: number[]; days: number[];
+      rows: { day: number; vol_shift: number; pnl: number[] }[];
+    } | null;
+    pnl_now_at_model?: number;
+    limits?: {
+      checked: boolean; reason?: string; band_pct?: number;
+      underlying_band?: { min: number; max: number };
+      sessions_needed_per_shock?: number[] | null;
+    };
+  };
 }
 
 export const api = {
@@ -1074,6 +1137,9 @@ export const api = {
   optionVolatility: (id: number) => get<VolReport>(`/instruments/${id}/options/volatility`),
   optionChain: (id: number) => get<ChainValuation>(`/instruments/${id}/options/valuation`),
   syncOptions: () => request<Record<string, unknown>>("POST", "/derivatives/tse/sync"),
+  strategyTemplates: () => get<Record<string, StrategyTemplate>>("/strategies/templates"),
+  analyzeStrategy: (id: number, body: StrategyIn) =>
+    post<StrategyResult>(`/instruments/${id}/strategies`, body),
   optionHistory: (id: number) => request<Record<string, unknown>>("POST", `/instruments/${id}/options/history`),
   checkCodal: () => request<VenueCheck>("POST", "/disclosures/check"),
   disclosures: (id: number) =>

@@ -2380,7 +2380,7 @@ Plan approved 2026-10-25 with defaults:
   volatility models: TSE chains are too thin to calibrate them.
 - **No live futures options:** Black-76 is reachable only through the calculator and tests.
 
-**Next: Q-5, option strategies.** Acceptance criteria:
+**Q-5 acceptance criteria (as set after Q-4):**
 - A strategy engine for multi-leg positions (options, underlying, cash):
   - payoff at expiry and value before expiry on a price grid;
   - breakevens, maximum profit and loss (or unbounded), and net premium using executable
@@ -2395,6 +2395,110 @@ Plan approved 2026-10-25 with defaults:
     midpoint silently.
 - An API, a strategy panel in the UI, tests with known payoffs, and a real-data run on TSE
   chains.
+
+### Q-5: Option strategies (2026-10-25)
+
+**Discovery:** TSETMC's instrument info publishes today's price band (`staticThreshold`):
+- وبملت: 1,434-1,522, about ±3%;
+- its options: 1-100,000 IRR, effectively unbounded.
+
+No minimum or maximum order size is published, so only whole contracts are enforced.
+
+**Built**
+- `derivatives/strategies.py` (pure engine):
+  - legs: option, underlying, cash, with signed quantities;
+  - 14 templates, reversible;
+  - **expiry profile:** exact for one expiry (kinks at the strikes, slope beyond the highest
+    strike for unbounded cases); for calendars, numeric and labelled model-dependent;
+  - **Greeks:** position Greeks from each leg's model, in units and in currency;
+  - **scenarios:** spot shocks x volatility shifts x days, with full repricing; legs past
+    expiry settle at intrinsic value;
+  - a P&L chart at expiry and today.
+- `derivatives/strategy_market.py` (stored contracts):
+  - **entry prices:** executable (ask/bid) or labelled midpoints; a missing side or an
+    expiring leg makes the strategy `unavailable`;
+  - **legs:** each leg's selected model, midpoint IV, rate and carry;
+  - **size and costs:** size vs displayed best quantity; underlying cost preset; optional
+    option fee;
+  - **TSE rules:** no short stock;
+  - **daily bands:** fetched on request; entry within the band, the underlying at its limit,
+    sessions needed per scenario shock.
+  - Status is the worst leg status, capped at `indicative` by midpoint prices or unmodelled
+    option fees.
+  - Short legs carry the early-assignment warning when the American premium is positive.
+- **API:** `GET /api/strategies/templates`, `POST /api/strategies/analyze`,
+  `POST /api/instruments/{id}/strategies`.
+- **UI:** a `StrategyPanel` with template, expiry, strike, quantity, direction, price basis and
+  fee inputs. It shows:
+  - legs, premium and limits, breakevens;
+  - the P&L chart, position Greeks and the scenario table (with sessions at the band);
+  - warnings and assumptions.
+
+**Real data (dev DB, 2026-10-25)**
+- **Sweep:** 10 templates near the money at the nearest expiry, over all 26 underlyings
+  (14 s), at executable prices.
+- **Priceable underlyings, of 26:**
+  - long call 19, long put 8;
+  - bull call spread 18, bear put spread 9;
+  - straddle 8, strangle 8, call butterfly 18, iron condor 9;
+  - calendar 9 (7 others lack a second expiry or common strikes);
+  - covered call 23.
+- **Why legs failed:** no ask to buy 132, no bid to sell 24, expiring at the valuation time 19.
+  Puts are much harder to buy than calls.
+- **Spread cost:** executable straddles cost a median 4.8% more than at midpoints, and up to
+  24%.
+- **وبملت iron condor (UI):** 1,400/1,500/1,600/1,700 for a 60,000 IRR credit; maximum loss
+  40,000; breakevens 1,440 and 1,660. A ±30% move needs 9-13 sessions at the band.
+- **Fixed after the real-data run:** a leg expiring at the valuation time crashed the market
+  layer; it now blocks the strategy with the valuation's reason.
+
+**Tests (executed 2026-10-25)**
+- Backend: 475 passed, 5 skipped, on SQLite and on PostgreSQL (sequential runs); ruff clean.
+- Frontend: 44 passed; `tsc` clean; build OK.
+- New in `tests/test_strategies.py` (9 tests):
+  - exact breakevens and limits of verticals, iron condor and butterfly;
+  - unbounded long call and short straddle; covered call, protective put, cash accrual;
+  - the model-dependent calendar against BSM;
+  - template construction and validation;
+  - Greek aggregation vs BSM; scenario repricing (entry at model = 0 P&L; the expiry row vs
+    BSM; vega sign);
+  - executable vs midpoint entry and disclosed status;
+  - a missing ask, an expiring leg, size warnings, covered-call sizing and fees, short stock
+    refused, a missing contract, a foreign instrument;
+  - daily-band session counts, out-of-band entries, the underlying at its limit, an
+    unreachable source;
+  - the API.
+- Frontend (1 new test, the strategy panel): defaults around the spot, the request sent, and
+  the rendered analysis.
+
+**Limitations**
+- **Not modelled:** option commissions without a verified schedule, short-option collateral
+  (margin), and exit/exercise/settlement costs.
+- **Vol is flat per leg:** values before expiry hold each leg's midpoint IV, so there are no
+  smile dynamics when spot moves.
+- **Underlying price:** last trade plus cost preset (no stored bid/ask).
+- **Daily bands:** fetched live for today only; past bands are not stored.
+- **Quotes:** from the latest snapshot. After-hours snapshots have the widest spreads and the
+  most missing sides.
+
+**Next: Q-6, volatility forecasting and perpetual funding.** Acceptance criteria:
+- Volatility forecasts with `arch`:
+  - GARCH(1,1), GJR-GARCH and EGARCH;
+  - HAR-RV on daily realized measures;
+  - an EWMA baseline.
+- Forecast evaluation:
+  - rolling out-of-sample QLIKE and MSE against realized variance;
+  - the Diebold-Mariano test vs EWMA;
+  - parameter stability and convergence reported, with a fallback to EWMA when a fit fails.
+- A forecast term structure matched to option expiries, compared with ATM IV (descriptive, no
+  trade signal).
+- Perpetual futures (KuCoin):
+  - funding history stored with timestamps;
+  - annualised funding, basis vs spot, open interest where the API gives it;
+  - funding cost of a held position replacing the constant assumption in backtests, when
+    history exists.
+- Quant evidence lines for both, tests (including a planted GARCH process recovered), and
+  real-data runs.
 
 ## Next step
 

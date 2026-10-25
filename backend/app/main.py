@@ -19,6 +19,7 @@ from app.api import (
     marketdata,
     paper,
     quant,
+    strategies,
     trading,
 )
 from app.config import get_settings
@@ -93,6 +94,7 @@ def create_app() -> FastAPI:
     app.include_router(analysis.router, prefix="/api")
     app.include_router(quant.router, prefix="/api")
     app.include_router(derivatives.router, prefix="/api")
+    app.include_router(strategies.router, prefix="/api")
     app.include_router(llm.router, prefix="/api")
     app.include_router(agents.router, prefix="/api")
     app.include_router(trading.router, prefix="/api")

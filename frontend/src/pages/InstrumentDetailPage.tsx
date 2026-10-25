@@ -5,6 +5,7 @@ import { AnalystsPanel } from "@/components/AnalystsPanel";
 import { DisclosuresPanel } from "@/components/DisclosuresPanel";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { OptionsPanel } from "@/components/OptionsPanel";
+import { StrategyPanel } from "@/components/StrategyPanel";
 import { type ChartLevel, type ChartMarker, type Overlay, PriceChart } from "@/components/PriceChart";
 import { QuantPanel } from "@/components/QuantPanel";
 import { TechnicalPanel } from "@/components/TechnicalPanel";
@@ -382,6 +383,11 @@ export function InstrumentDetailPage() {
       {i && ["TSE", "IFB"].includes(i.venue.code) && i.instrument_type !== "option" && (
         <ErrorBoundary label="Options">
           <OptionsPanel id={id} />
+        </ErrorBoundary>
+      )}
+      {i && ["TSE", "IFB"].includes(i.venue.code) && i.instrument_type !== "option" && (
+        <ErrorBoundary label="Strategies">
+          <StrategyPanel id={id} />
         </ErrorBoundary>
       )}
       {hasBars && (
