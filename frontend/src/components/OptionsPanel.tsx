@@ -80,7 +80,11 @@ function ChainTable({ rows }: { rows: ChainRow[] }) {
         <tr>
           <th className="pe-3 text-start">contract</th><th className="pe-3">strike</th>
           <th className="pe-3">bid / ask</th><th className="pe-3">IV bid / mid / ask</th>
-          <th className="pe-3">delta / contract</th><th className="pe-3 text-start">flags</th>
+          <th className="pe-3">delta / contract</th>
+          <th className="pe-3" title="Extra value if the contract were American (the exercise style is unverified)">
+            if American
+          </th>
+          <th className="pe-3 text-start">flags</th>
         </tr>
       </thead>
       <tbody>
@@ -91,6 +95,7 @@ function ChainTable({ rows }: { rows: ChainRow[] }) {
             <td className="pe-3">{fmtNum(r.quotes?.bid)} / {fmtNum(r.quotes?.ask)}</td>
             <td className="pe-3">{pct(r.iv.bid)} / {pct(r.iv.mid)} / {pct(r.iv.ask)}</td>
             <td className="pe-3">{fmtNum(r.greeks_per_contract?.delta)}</td>
+            <td className="pe-3">{r.american_premium == null ? "–" : `+${fmtNum(r.american_premium)}`}</td>
             <td className="text-muted-foreground">{(r.quote_flags ?? []).join(", ")}</td>
           </tr>
         ))}

@@ -335,7 +335,7 @@ parameters are fixed in advance and never fitted to the data being evaluated.
 
 The quantitative engine is being extended to derivatives in milestones (see
 [PROJECT_STATUS.md](PROJECT_STATUS.md)). Q-1 added the inputs, Q-2 the pricing core, Q-3
-volatility analytics.
+volatility analytics, Q-4 alternative pricing models.
 
 - **TSE/IFB options:** `POST /api/derivatives/tse/sync` stores option contracts from TSETMC's
   option market watch. Each is linked to its underlying by the exchange's instrument code,
@@ -412,6 +412,26 @@ volatility** panel. Its buttons, "Sync option quotes" and "Load IV history", fet
     current. The two are distinct.
 - **API:** `GET /api/instruments/{id}/options/volatility?as_of=`,
   `POST /api/instruments/{id}/options/history` (about one second per contract).
+
+**Pricing models (Q-4).** Valuation uses the model that fits the contract:
+- European on a spot underlying: BSM;
+- European on a futures price: Black-76;
+- American: a CRR lattice with early exercise (its IV inverts the lattice);
+- unknown exercise style: no value.
+
+Every TSE contract is valued as European, because the exercise style comes from an unverified
+secondary source. The chain therefore also shows **"if American"**: the extra value an
+American contract would have at the same volatility.
+
+Calculators on caller-supplied inputs:
+- `POST /api/derivatives/black76`;
+- `POST /api/derivatives/lattice`: CRR or trinomial, American or European, known cash
+  dividends (escrowed model). It returns the early-exercise boundary, Greeks and three error
+  estimates: European lattice vs BSM, change from steps/2, and the control-variate price.
+- `POST /api/derivatives/montecarlo`:
+  - seeded GBM; European, Asian or barrier payoffs (the last two are research only);
+  - antithetic and control variates;
+  - standard error, 95% CI and the measured variance-reduction factor.
 
 ## AI providers (LLM infrastructure)
 

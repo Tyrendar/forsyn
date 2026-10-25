@@ -975,6 +975,9 @@ export interface ChainRow {
   iv: Record<string, number | null>;
   greeks_per_contract: { delta: number | null; gamma: number | null; vega_pct: number | null;
                          theta_day: number | null } | null;
+  /** value added if the contract were American (exercise style unverified); lattice estimate */
+  american_premium?: number | null;
+  model?: string | null;
 }
 
 export interface ChainValuation {

@@ -14,9 +14,18 @@ from app.analysis.findings import plain
 from app.api.marketdata import AdapterFor
 from app.config import get_settings
 from app.db import SessionDep
-from app.derivatives import bsm, history, tse_options, valuation, volatility
+from app.derivatives import (
+    black76,
+    bsm,
+    history,
+    montecarlo,
+    trees,
+    tse_options,
+    valuation,
+    volatility,
+)
 from app.derivatives import rates as rt
-from app.derivatives.iv import implied_vol
+from app.derivatives.iv import implied_vol, implied_vol_lattice
 from app.derivatives.quotes import mid
 from app.derivatives.results import Input, Result
 from app.marketdata import registry
@@ -291,6 +300,149 @@ def bsm_calculator(body: BsmIn) -> dict:
         res.value["implied_vol"] = implied_vol(body.market_price, *a, body.right)
         if res.value["implied_vol"]["status"] != "converged":
             res.degrade("analysis_incomplete", res.value["implied_vol"]["reason"])
+    return res.to_dict()
+
+
+class Black76In(BaseModel):
+    futures_price: float = Field(gt=0)
+    strike: float = Field(gt=0)
+    years: float = Field(ge=0, le=100, description="time to expiry, ACT/365F")
+    rate: float = Field(ge=-5, le=5, description="continuously compounded")
+    sigma: float | None = Field(None, ge=0, le=10)
+    right: str = Field(pattern="^(call|put)$")
+    market_price: float | None = Field(None, gt=0, description="to solve the implied volatility")
+
+
+@router.post("/derivatives/black76", response_model=dict[str, Any])
+def black76_calculator(body: Black76In) -> dict:
+    """Black-76 on caller-supplied inputs (European option on a futures or forward price)."""
+    if body.sigma is None and body.market_price is None:
+        raise HTTPException(422, "give sigma (to price) and/or market_price (to solve IV)")
+    F, K, T, r = body.futures_price, body.strike, body.years, body.rate
+    res = Result(
+        "valid",
+        "black76_calculator",
+        black76.MODEL,
+        black76.VERSION,
+        inputs=[Input(k, v, "caller", None, "user") for k, v in body.model_dump().items()],
+        assumptions=["European exercise", "constant rate and volatility", "caller inputs"],
+    )
+    lo, hi = black76.bounds(F, K, T, r, body.right)
+    res.value |= {"lower_bound": lo, "upper_bound": hi}
+    if body.sigma is not None:
+        p = black76.price(F, K, T, r, body.sigma, body.right)
+        res.value |= {
+            "price": p.price,
+            "regime": p.regime,
+            "greeks": black76.greeks(F, K, T, r, body.sigma, body.right),
+        }
+    if body.market_price is not None:
+        res.value["implied_vol"] = implied_vol(body.market_price, F, K, T, r, r, body.right)
+        if res.value["implied_vol"]["status"] != "converged":
+            res.degrade("analysis_incomplete", res.value["implied_vol"]["reason"])
+    return res.to_dict()
+
+
+class DividendIn(BaseModel):
+    years: float = Field(gt=0, description="ex-dividend time from now, ACT/365F")
+    amount: float = Field(ge=0)
+
+
+class LatticeIn(BaseModel):
+    spot: float = Field(gt=0)
+    strike: float = Field(gt=0)
+    years: float = Field(ge=0, le=100)
+    rate: float = Field(ge=-5, le=5)
+    dividend_yield: float = Field(0.0, ge=-5, le=5)
+    sigma: float | None = Field(None, gt=0, le=10)
+    right: str = Field(pattern="^(call|put)$")
+    style: str = Field("american", pattern="^(american|european)$")
+    method: str = Field("crr", pattern="^(crr|trinomial)$")
+    steps: int = Field(500, ge=trees.MIN_STEPS, le=trees.MAX_STEPS)
+    dividends: list[DividendIn] = Field(default_factory=list, max_length=50)
+    market_price: float | None = Field(None, gt=0, description="American IV (CRR lattice)")
+
+
+@router.post("/derivatives/lattice", response_model=dict[str, Any])
+def lattice_calculator(body: LatticeIn) -> dict:
+    """CRR or trinomial lattice with early exercise and known cash dividends (escrowed)."""
+    if body.sigma is None and body.market_price is None:
+        raise HTTPException(422, "give sigma (to price) and/or market_price (to solve IV)")
+    a = (body.spot, body.strike, body.years, body.rate, body.dividend_yield)
+    divs = [(d.years, d.amount) for d in body.dividends]
+    res = Result(
+        "valid",
+        "lattice_calculator",
+        f"{body.method}-tree",
+        trees.VERSION,
+        inputs=[Input(k, str(v), "caller", None, "user") for k, v in body.model_dump().items()],
+        assumptions=[
+            f"{body.style} exercise",
+            "constant rate, dividend yield and volatility",
+            "cash dividends: escrowed model (volatility applies to the spot net of their PV)",
+        ],
+    )
+    try:
+        if body.sigma is not None:
+            res.value |= trees.price(
+                *a, body.sigma, body.right, style=body.style, steps=body.steps,
+                method=body.method, dividends=divs,
+            )  # fmt: skip
+        if body.market_price is not None:
+            if divs or body.style != "american" or body.method != "crr":
+                raise bsm.InvalidInput("market_price inversion: American CRR, no cash dividends")
+            res.value["implied_vol"] = implied_vol_lattice(body.market_price, *a, body.right)
+            if res.value["implied_vol"]["status"] != "converged":
+                res.degrade("analysis_incomplete", res.value["implied_vol"]["reason"])
+    except bsm.InvalidInput as exc:
+        raise HTTPException(422, str(exc)) from exc
+    if res.value.get("error_estimate", 0) > 1e-3 * body.spot:
+        res.degrade("indicative", "lattice error estimate above 0.1% of spot: use more steps")
+    return res.to_dict()
+
+
+class MonteCarloIn(BaseModel):
+    spot: float = Field(gt=0)
+    strike: float = Field(gt=0)
+    years: float = Field(gt=0, le=100)
+    rate: float = Field(ge=-5, le=5)
+    dividend_yield: float = Field(0.0, ge=-5, le=5)
+    sigma: float = Field(gt=0, le=10)
+    right: str = Field(pattern="^(call|put)$")
+    payoff: str = Field("european", pattern="^(european|asian|barrier)$")
+    paths: int = Field(100_000, ge=1_000, le=montecarlo.LIMITS["paths"])
+    steps: int = Field(1, ge=1, le=montecarlo.LIMITS["steps"])
+    seed: int
+    reduction: str = "antithetic+control"
+    barrier: float | None = Field(None, gt=0)
+    barrier_type: str | None = None
+    continuous: bool = False
+
+
+MC_OPTIONS = ("payoff", "paths", "steps", "seed", "reduction", "barrier", "barrier_type",
+              "continuous")  # fmt: skip
+
+
+@router.post("/derivatives/montecarlo", response_model=dict[str, Any])
+def montecarlo_calculator(body: MonteCarloIn) -> dict:
+    """Seeded GBM Monte Carlo (research payoffs: European, Asian, barrier)."""
+    b = body.model_dump()
+    a = (body.spot, body.strike, body.years, body.rate, body.dividend_yield, body.sigma)
+    try:
+        out = montecarlo.simulate(*a, body.right, **{k: b[k] for k in MC_OPTIONS})
+    except bsm.InvalidInput as exc:
+        raise HTTPException(422, str(exc)) from exc
+    res = Result(
+        "valid" if body.payoff == "european" else "indicative",
+        "montecarlo_calculator",
+        out.pop("model"),
+        out.pop("version"),
+        value=out,
+        inputs=[Input(k, str(v), "caller", None, "user") for k, v in b.items()],
+        assumptions=["geometric Brownian motion", "constant rate, dividend yield, volatility"],
+    )
+    if body.payoff != "european":
+        res.warnings.append("research payoff: no listed contract has it")
     return res.to_dict()
 
 

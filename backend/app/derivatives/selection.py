@@ -3,11 +3,11 @@
 Rules, in order (the first that applies decides):
 1. Not an option, or missing right / strike / expiry: unavailable.
 2. Past its expiry date: unavailable. Expiring at the valuation time: intrinsic value only.
-3. Underlying is a futures contract: Black-76 is required (implemented in Q-4); spot BSM is
-   rejected because it would discount the wrong forward.
-4. Exercise style unknown: unavailable (European and American values can differ).
-5. American: BSM is accepted only for a call when no dividend is expected before expiry
-   (early exercise is then never optimal); otherwise a tree is required (Q-4).
+3. Exercise style unknown: unavailable (European and American values can differ).
+4. Underlying is a futures contract (carry: q = r): European -> Black-76; American -> a CRR
+   lattice on the futures price. Spot BSM is rejected: it would discount the wrong forward.
+5. American on a spot underlying: BSM only for a call with no dividend expected before expiry
+   (early exercise is then never optimal); otherwise a CRR lattice with early exercise.
 6. European: Black-Scholes-Merton.
 Then, for the chosen model, disclosures that cap the status at `indicative`: unverified
 exercise style, unknown settlement method, a dividend assumption, a proxy or user rate.
@@ -16,9 +16,12 @@ exercise style, unknown settlement method, a dividend assumption, a proxy or use
 from dataclasses import dataclass, field
 from datetime import date
 
+from app.derivatives import black76, trees
 from app.derivatives.bsm import MODEL as BSM
 from app.derivatives.bsm import VERSION as BSM_VERSION
 from app.derivatives.results import Status
+
+TREE = "crr-tree"
 
 
 @dataclass(frozen=True)
@@ -44,6 +47,7 @@ class Selection:
     assumptions: list[str] = field(default_factory=list)
     rejected: list[dict] = field(default_factory=list)
     alternatives: list[str] = field(default_factory=list)
+    carry: str = "spot"  # spot: q = dividend yield; futures: q = r
 
 
 def select(t: Terms, valuation_date: date) -> Selection:
@@ -59,33 +63,39 @@ def select(t: Terms, valuation_date: date) -> Selection:
         return no(f"contract terms missing: {', '.join(missing)}")
     if t.expiry < valuation_date:
         return no(f"expired on {t.expiry.isoformat()}")
-    if t.underlying_type == "future":
-        return no(
-            "the underlying is a futures contract: Black-76 is required (planned in Q-4)",
-            rejected=[{"model": BSM, "why": "spot model applied to a futures underlying"}],
-            alternatives=["black-76"],
-        )
     if t.exercise_style not in ("european", "american"):
         return no(
             "exercise style unknown: European and American values can differ",
-            alternatives=[BSM, "binomial-american"],
+            alternatives=[BSM, TREE],
         )
-    s = Selection(BSM, BSM_VERSION, "valid")
-    if t.exercise_style == "american":
-        if t.right == "call" and t.dividends == "none_expected":
+    american = t.exercise_style == "american"
+    if t.underlying_type == "future":
+        spot_bsm = [{"model": BSM, "why": "spot model applied to a futures underlying"}]
+        if american:
+            s = Selection(TREE, trees.VERSION, "valid", rejected=spot_bsm, carry="futures")
             s.reasons.append(
-                "American call with no dividend expected before expiry: early "
-                "exercise is never optimal, so the European value applies"
+                "American option on a futures price: CRR lattice with early exercise, "
+                "carry q = r (Black-76 dynamics)"
             )
         else:
-            return no(
-                "American exercise with possible early exercise: a tree or PDE model is "
-                "required (planned in Q-4)",
-                rejected=[{"model": BSM, "why": "ignores the early-exercise premium"}],
-                alternatives=["binomial-american", "trinomial-american"],
-            )
+            s = Selection(black76.MODEL, black76.VERSION, "valid", rejected=spot_bsm,
+                          carry="futures")  # fmt: skip
+            s.reasons.append("European option on a futures price: Black-76 applies")
+    elif american and not (t.right == "call" and t.dividends == "none_expected"):
+        s = Selection(TREE, trees.VERSION, "valid")
+        s.rejected.append({"model": BSM, "why": "ignores the early-exercise premium"})
+        s.reasons.append(
+            "American exercise with possible early exercise: CRR lattice, value checked "
+            "against BSM on the same lattice"
+        )
     else:
-        s.reasons.append("European exercise: Black-Scholes-Merton applies")
+        s = Selection(BSM, BSM_VERSION, "valid")
+        s.reasons.append(
+            "American call with no dividend expected before expiry: early exercise is never "
+            "optimal, so the European value applies"
+            if american
+            else "European exercise: Black-Scholes-Merton applies"
+        )
     if t.exercise_style and not t.exercise_verified:
         s.status = "indicative"
         s.assumptions.append(
@@ -95,7 +105,7 @@ def select(t: Terms, valuation_date: date) -> Selection:
     if not t.settlement:
         s.status = "indicative"
         s.assumptions.append("settlement method unknown (cash vs physical not published)")
-    if t.dividends != "none_expected":
+    if t.dividends != "none_expected" and s.carry == "spot":
         s.status = "indicative"
         s.assumptions.append(
             "no dividend forecast source: dividend yield q = 0 assumed; a "
@@ -104,7 +114,9 @@ def select(t: Terms, valuation_date: date) -> Selection:
     if not t.multiplier:
         s.assumptions.append("contract multiplier unknown: values are per unit of underlying")
     s.alternatives = [
-        "binomial (check European/American consistency)",
+        "trinomial lattice (cross-check of the lattice value)"
+        if s.model == TREE
+        else f"{TREE} (European/American consistency check)",
         "local or stochastic volatility models when a surface is available",
     ]
     return s

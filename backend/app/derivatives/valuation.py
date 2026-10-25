@@ -6,9 +6,13 @@ Inputs and conventions:
   time (TSE: 12:30 Tehran);
 - rate: the zero rate at T from the market curve of the quote currency (or, only when asked,
   the user override), continuously compounded;
-- dividend yield: q = 0 unless known (no dividend forecast source yet; disclosed);
+- dividend yield: q = 0 unless known (no dividend forecast source yet; disclosed); a futures
+  underlying has carry q = r;
+- the engine is the one model selection chose: BSM, Black-76 or a CRR lattice (American);
 - IVs from bid, ask and midpoint (and the last trade only if the contract traded); Greeks at
-  the midpoint IV, or at a volatility the caller supplies.
+  the midpoint IV, or at a volatility the caller supplies;
+- when the exercise style is unverified, the value the contract would have if it were
+  American is reported beside the European one (`exercise_sensitivity`).
 A midpoint IV is a model reading of quotes, not an executable level.
 """
 
@@ -18,17 +22,18 @@ from datetime import UTC, datetime, time
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.derivatives import bsm, rates
-from app.derivatives.iv import implied_vol
+from app.derivatives import black76, bsm, rates, trees
+from app.derivatives.iv import implied_vol, implied_vol_lattice
 from app.derivatives.quotes import TEHRAN, mid
 from app.derivatives.results import Check, Input, Result
-from app.derivatives.selection import Terms
+from app.derivatives.selection import TREE, Terms
 from app.derivatives.selection import select as select_model
 from app.models import Bar, Instrument, InstrumentType, QuoteSnapshot
 from app.quant.presets import cost_preset
 
 CLOSE = {"IRR": (time(12, 30), TEHRAN)}  # exchange close on the expiry date, by currency
 PER_CONTRACT = ("delta", "gamma", "vega_pct", "theta_day", "rho_pct")
+TREE_STEPS = {"value": 500, "iv": 200, "sensitivity": 200}
 
 
 def expiry_ts(inst: Instrument) -> datetime:
@@ -129,13 +134,20 @@ def value(
             res.reason = f"no rate curve: {why}"
             return res
     r, rflags = curve.zero(max(T, 1 / 365))
-    q = 0.0
+    futures = sel.carry == "futures"
+    q = r if futures else 0.0
+    lattice = sel.model == TREE
     if curve.kind != "market":
         res.degrade("indicative", f"rate from a {curve.kind} curve ({curve.curve})")
     if rflags:
         res.degrade("indicative", f"rate {', '.join(rflags)} beyond the curve's pillars")
     res.inputs = [
-        Input("spot", S, f"{snap.source} (underlying last trade)", ts.isoformat()),
+        Input(
+            "futures_price" if futures else "spot",
+            S,
+            f"{snap.source} (underlying last trade)",
+            ts.isoformat(),
+        ),  # fmt: skip
         Input("strike", K, "contract terms", None, "observed"),
         Input(
             "T_years",
@@ -151,7 +163,11 @@ def value(
             curve.as_of.isoformat(),
             "derived" if curve.kind == "market" else curve.kind,
         ),
-        Input("dividend_yield", q, "assumption: no dividend forecast source", None, "convention"),
+        Input("carry_q", q, "futures carry: q = r", None, "convention")
+        if futures
+        else Input(
+            "dividend_yield", q, "assumption: no dividend forecast source", None, "convention"
+        ),
     ]
     if "outside_session" in (snap.flags or []):
         res.warnings.append("quotes are from the last session (snapshot taken outside hours)")
@@ -169,14 +185,19 @@ def value(
         res.value |= {"T_years": 0.0, "intrinsic": bsm.intrinsic(S, K, inst.option_right)}
         res.reason = "at expiry: intrinsic value only"
         return res
-    lo, hi = bsm.bounds(S, K, T, r, q, inst.option_right)
+    right = inst.option_right
+    lo, hi = bsm.bounds(S, K, T, r, q, right)
+    if lattice:  # American: never below intrinsic; capped by the spot (call) or strike (put)
+        lo, hi = max(lo, bsm.intrinsic(S, K, right)), S if right == "call" else K
     quotes = {"bid": snap.bid, "ask": snap.ask, "mid": mid(snap.bid, snap.ask)}
     if snap.volume and snap.last:
         quotes["last"] = snap.last
-    ivs = {
-        k: implied_vol(v, S, K, T, r, q, inst.option_right) if v else None
-        for k, v in quotes.items()
-    }
+    solve = (
+        (lambda v: implied_vol_lattice(v, S, K, T, r, q, right, steps=TREE_STEPS["iv"]))
+        if lattice
+        else (lambda v: implied_vol(v, S, K, T, r, q, right))
+    )
+    ivs = {k: solve(v) if v else None for k, v in quotes.items()}
     res.checks += [
         Check(
             "ask at or above the lower bound",
@@ -213,13 +234,26 @@ def value(
             "(no converged midpoint IV and none supplied)",
         )
     else:
-        p = bsm.price(S, K, T, r, q, vol, inst.option_right)
-        g = bsm.greeks(S, K, T, r, q, vol, inst.option_right)
+        if lattice:
+            tr = trees.price(S, K, T, r, q, vol, right, steps=TREE_STEPS["value"])
+            theo, g = tr["price"], tr["greeks"]
+            out["lattice"] = {
+                k: tr[k]
+                for k in ("steps", "early_exercise_premium", "error_estimate", "convergence",
+                          "lattice_error_european", "exercise_boundary")
+            }  # fmt: skip
+        else:
+            theo = bsm.price(S, K, T, r, q, vol, right).price
+            g = (
+                black76.greeks(S, K, T, r, vol, right)
+                if futures
+                else bsm.greeks(S, K, T, r, q, vol, right)
+            )
         out |= {
             "sigma": vol,
             "sigma_source": vol_src,
-            "theoretical": p.price,
-            "time_value": p.time_value,
+            "theoretical": theo,
+            "time_value": theo - bsm.intrinsic(S, K, right),
             "greeks": g,
             "greeks_per_contract": {
                 k: g[k] * m if g.get(k) is not None else None for k in PER_CONTRACT
@@ -227,6 +261,20 @@ def value(
         }
         if sigma is not None:
             res.assumptions.append(f"volatility {sigma:.4g} supplied by the caller")
+        if (
+            not lattice
+            and inst.exercise_style == "european"
+            and "unverified" in (inst.terms_source or "")
+        ):
+            n = TREE_STEPS["sensitivity"]
+            am, eu = (trees.value(S, K, T, r, q, vol, right, style=x, steps=n)
+                      for x in ("american", "european"))  # fmt: skip
+            out["exercise_sensitivity"] = {
+                "american_premium": am - eu,
+                "american_value": theo + am - eu,
+                "steps": n,
+                "note": "value if the contract were American (the exercise style is unverified)",
+            }
     res.value |= out
     return res
 
@@ -277,6 +325,8 @@ def chain(
             },
             "iv_status": {k: x["status"] for k, x in (v.get("iv") or {}).items() if x},
             "greeks_per_contract": v.get("greeks_per_contract"),
+            "american_premium": (v.get("exercise_sensitivity") or {}).get("american_premium"),
+            "model": d.get("model"),
             "lower_bound": v.get("lower_bound"),
             "spot": v.get("spot"),
             "rate_cc": v.get("rate_cc"),

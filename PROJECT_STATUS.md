@@ -1954,7 +1954,7 @@ Plan approved 2026-10-25 with defaults:
 | Bid/ask quotes and quote checks | MISSING | → Q-1 (options) |
 | BSM, Greeks, IV, parity, bounds | MISSING | → Q-2 |
 | Smiles, term structure, surfaces, arbitrage checks | MISSING | → Q-3; TSE chains are thin |
-| Black-76 | NOT_APPLICABLE | no options on futures in reachable data; implemented and tested for completeness in Q-4 |
+| Black-76 | NOT_APPLICABLE | no options on futures in reachable data; implemented and tested in Q-4 (calculator, selection) |
 | Trees, American exercise, Monte Carlo | MISSING | → Q-4 |
 | Heston, SABR, local volatility | BLOCKED_BY_DATA | chains too thin to calibrate; deferred |
 | Option strategy payoffs, Greek aggregation | MISSING | → Q-5 |
@@ -2275,7 +2275,7 @@ Plan approved 2026-10-25 with defaults:
 - **Speed:** the volatility report recomputes everything per call (about 2 s); history loading
   takes about 1 s per contract.
 
-**Next: Q-4, alternative pricing models.** Acceptance criteria:
+**Q-4 acceptance criteria (as set after Q-3):**
 - Black-76 for options on futures/forwards: known values, put-call parity on forwards.
 - Cox-Ross-Rubinstein binomial and a trinomial tree:
   - European values converging to BSM as steps grow (with the error reported);
@@ -2292,6 +2292,109 @@ Plan approved 2026-10-25 with defaults:
   - recorded model, steps, convergence and alternatives.
 - Tests for every engine; a real-data comparison of tree vs BSM on TSE contracts (identical
   for European exercise, as a consistency check).
+
+### Q-4: Alternative pricing models (2026-10-25)
+
+**Built**
+- `derivatives/black76.py`: Black-76 as BSM with q = r. Rho is taken with F held fixed
+  (-T V); parity on forwards.
+- `derivatives/trees.py`: CRR and trinomial lattices.
+  - European or American; known cash dividends with the escrowed model.
+  - Probabilities outside [0, 1] are refused, not clipped.
+  - Early-exercise boundary per time step.
+  - Greeks: delta, gamma and theta from the nodes; vega and rho by bump-and-reprice.
+  - Error estimates: European lattice vs BSM on the escrowed spot, change from steps/2, and
+    the control-variate price.
+  - `value()` gives the bare lattice value for solvers.
+- `iv.implied_vol_lattice`: American IV.
+  - Brent on a 200-step CRR lattice.
+  - Lower bound: max(intrinsic, European bound).
+  - Minimum volatility tied to the lattice's drift condition.
+- `derivatives/montecarlo.py`: seeded GBM with exact log increments.
+  - **Payoffs:** European, discrete arithmetic Asian, barrier (in/out, up/down). An optional
+    Broadie-Glasserman-Kou shift imitates continuous monitoring.
+  - **Variance reduction:** antithetic and control variates. The controls are the discounted
+    terminal price, the closed-form geometric Asian, and vanilla BSM for barriers.
+  - **Reporting:** SE, 95% CI, the plain estimator from the same draws, the measured
+    variance-reduction factor, and work limits.
+- **Model selection:**
+  - futures underlying: Black-76 (European) or a CRR lattice with q = r (American);
+  - American spot options: a CRR lattice, except calls with no dividend expected (BSM);
+  - unknown exercise style: still `unavailable`.
+  - Each selection records `carry`, rejected models and alternatives.
+- **Valuation:**
+  - uses the selected engine for IVs, value and Greeks;
+  - lattice results include steps, convergence, error estimate and boundary;
+  - contracts whose exercise style is unverified (all TSE) get `exercise_sensitivity`: the
+    value if American.
+- **API:** `POST /api/derivatives/black76`, `/derivatives/lattice`, `/derivatives/montecarlo`.
+- **Quant evidence:** the options line names the models used and the median and maximum
+  American premium of puts.
+- **UI:** an "if American" column in the chain table.
+
+**Real data (dev DB, 2026-10-25)**
+- 1,580 live TSE contracts, all valued with BSM (European, unverified); 384 have a midpoint
+  IV. The 26 chains, including the American sensitivity, take 7.7 s.
+- **500-step CRR lattice vs BSM at the midpoint IV:**
+  - median relative difference 2.7e-4;
+  - worst 1.5% (0.09 IRR on a 6-IRR option, inside its reported error estimate).
+- **American sensitivity:**
+  - all 98 puts with an IV would be worth more if American: median 1.6% of value, maximum
+    70%;
+  - the maximum is the deep in-the-money put طملت1023: midpoint 133.5 IRR, American value
+    227 IRR;
+  - calls 0, as expected with q = 0.
+  - With IRR rates near 30%, whether TSE options are European therefore matters for puts.
+    It needs confirming against the TSE contract specification.
+
+**Tests (executed 2026-10-25)**
+- Backend: 466 passed, 5 skipped, on SQLite and on PostgreSQL (sequential runs); ruff clean.
+- Frontend: 43 passed; `tsc` clean; build OK.
+- New in `tests/test_derivatives_models.py` (16 tests):
+  - Black-76: the Haug (1.7011) and Hull (1.12) values, parity, rho = -T V, delta vs finite
+    differences, IV through q = r.
+  - American puts vs Longstaff & Schwartz (2001) Table 1, for 7 cases. The published values
+    are 3-decimal finite-difference results, so the tolerance is 0.01. CRR and trinomial must
+    agree to 0.002; both run about 0.006-0.008 above the table.
+  - Lattices: first-order convergence to BSM; lattice Greeks vs BSM; the American call with
+    and without a cash dividend (exercise only just before the ex-date); invalid inputs.
+  - The American IV round trip and its bound statuses.
+  - Monte Carlo: reproducibility and CIs covering BSM; variance-reduction ordering; the
+    geometric Asian closed form; Asian control variate vs a plain run.
+  - Barriers: in + out = vanilla, and the continuous down-and-out closed form vs a BGK-shifted
+    run.
+  - Valuation with the selected engine (American lattice, Black-76 on a futures underlying)
+    and the American sensitivity in the chain.
+  - Calculator endpoints.
+- Checked in the browser on وبملت (the "if
+  American" column).
+
+**Limitations**
+- **Exercise style:** TSE contracts remain European by an unverified source. The American
+  value is shown beside the value, never instead of it.
+- **Dividends:** no forecast source, so q = 0, and lattices use only dividends the caller
+  supplies.
+- **Lattice Greeks:** bump-based vega and rho include lattice noise. American IV uses 200
+  steps (tolerance 1e-6, plus lattice error).
+- **Model scope:** Monte Carlo assumes GBM with constant parameters. No local or stochastic
+  volatility models: TSE chains are too thin to calibrate them.
+- **No live futures options:** Black-76 is reachable only through the calculator and tests.
+
+**Next: Q-5, option strategies.** Acceptance criteria:
+- A strategy engine for multi-leg positions (options, underlying, cash):
+  - payoff at expiry and value before expiry on a price grid;
+  - breakevens, maximum profit and loss (or unbounded), and net premium using executable
+    prices (buy at ask, sell at bid) with costs.
+- Templates: covered call, protective put, verticals, straddle/strangle, butterfly, condor and
+  calendar, with leg validation (same underlying, expiry and multiplier rules).
+- Aggregated Greeks per strategy (per contract and in IRR), from each leg's selected model.
+- Scenario grid of spot x volatility x time with full repricing.
+- TSE constraints:
+  - contract multiplier, lot size and price limits;
+  - missing quotes make the strategy `indicative` or `unavailable`, never priced at the
+    midpoint silently.
+- An API, a strategy panel in the UI, tests with known payoffs, and a real-data run on TSE
+  chains.
 
 ## Next step
 

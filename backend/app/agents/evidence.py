@@ -985,12 +985,25 @@ def _option_items(session: Session, pack: EvidencePack, inst: Instrument) -> Non
     ok = sum(1 for x in par if x["consistent"])
     curve = c["rate_curve"]
     status = ", ".join(f"{k} {v}" for k, v in sorted(c["status_counts"].items()))
+    models = ", ".join(sorted({x["model"] for x in c["contracts"] if x.get("model")}))
+    # value if American, relative to the quote midpoint (exercise style unverified)
+    prem = sorted(
+        x["american_premium"] / x["quotes"]["mid"]
+        for x in rows
+        if x["right"] == "put" and x.get("american_premium") is not None and x["quotes"].get("mid")
+    )
+    am = (
+        f" If American, puts would be worth a median {_pct(prem[len(prem) // 2])} (max "
+        f"{_pct(prem[-1])}) of their midpoint more ({len(prem)} puts; calls unaffected at q = 0)."
+        if prem
+        else ""
+    )
     # ATM IV is reported once, by the volatility item, from quality-filtered strikes only
     pack.add("Q", f"Options on this underlying: {len(c['contracts'])} live contracts, {two} with "
-             f"two-sided quotes (latest snapshot); valuation status {status} (Black-Scholes-"
-             f"Merton, European exercise unverified, q = 0 assumed, rate {curve.get('curve')} "
+             f"two-sided quotes (latest snapshot); valuation status {status} ({models or 'none'}"
+             f", exercise style unverified, q = 0 assumed, rate {curve.get('curve')} "
              f"{curve.get('kind')}). Put-call parity within bid/ask and underlying costs: {ok} "
-             f"of {len(par)} strikes with two-sided pairs. IVs are model readings of quotes, "
+             f"of {len(par)} strikes with two-sided pairs.{am} IVs are model readings of quotes, "
              "not forecasts or executable levels.",
              "calc:options", c["as_of"])  # fmt: skip
     _option_vol_items(session, pack, inst)

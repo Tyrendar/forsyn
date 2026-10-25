@@ -199,14 +199,17 @@ def test_model_selection_is_contract_aware_and_deterministic() -> None:
     tse = select_model(terms(exercise_verified=False, settlement=None, dividends="unknown"), TODAY)
     assert tse.status == "indicative" and len(tse.assumptions) == 3
     am_put = select_model(terms(exercise_style="american", right="put"), TODAY)
-    assert am_put.status == "unavailable" and am_put.rejected[0]["model"] == "black-scholes-merton"
-    assert "binomial-american" in am_put.alternatives
+    assert (am_put.model, am_put.status) == ("crr-tree", "valid")
+    assert am_put.rejected[0]["model"] == "black-scholes-merton"
     am_call = select_model(terms(exercise_style="american"), TODAY)
     assert am_call.model == "black-scholes-merton" and "never optimal" in am_call.reasons[0]
     am_div = select_model(terms(exercise_style="american", dividends="known"), TODAY)
-    assert am_div.status == "unavailable"
-    fut = select_model(terms(underlying_type="future"), TODAY)
-    assert fut.status == "unavailable" and fut.alternatives == ["black-76"]
+    assert am_div.model == "crr-tree"
+    fut = select_model(terms(underlying_type="future", dividends="unknown"), TODAY)
+    assert (fut.model, fut.status, fut.carry) == ("black-76", "valid", "futures")
+    assert fut.rejected[0]["model"] == "black-scholes-merton"  # no dividend caveat on futures
+    fut_am = select_model(terms(underlying_type="future", exercise_style="american"), TODAY)
+    assert (fut_am.model, fut_am.carry) == ("crr-tree", "futures")
     assert select_model(terms(exercise_style=None), TODAY).status == "unavailable"
     assert select_model(terms(expiry=date(2026, 10, 1)), TODAY).reasons[0].startswith("expired")
     assert "strike" in select_model(terms(strike=None), TODAY).reasons[0]
@@ -347,4 +350,5 @@ def test_quant_pack_summarises_options_without_the_chain(session, seeded) -> Non
     item, vol = [e.statement for e in p.items if e.source == "calc:options"]
     assert vol.startswith("Option volatility") and "SVI fits" in vol
     assert "2 live contracts" in item and "not forecasts" in item and "parity" in item
+    assert "black-scholes-merton" in item and "If American, puts would be worth" in item
     assert len(item) < 700
