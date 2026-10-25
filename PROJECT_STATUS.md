@@ -1,6 +1,6 @@
 # Project status
 
-_Last updated: 2026-10-25 · All 12 milestones done; technical analyst upgrade TA-1 to TA-6 done, TA-7 next._
+_Last updated: 2026-10-25 · All 12 milestones done; technical analyst upgrade (TA-1 to TA-7) done._
 
 ## Confirmed requirements (from discovery, 2026-10-17)
 
@@ -1808,9 +1808,102 @@ unavailable.
 - full regression (SQLite, PostgreSQL, frontend) and a browser check on Foolad, AAPL, BTC and
   EUR/USD.
 
+### TA-7: Integration and hardening (2026-10-25)
+
+**Built**
+- **Bounded evidence digest** (`evidence.bound`): the technical pack body is capped at 11,500
+  characters, which keeps the whole prompt under about 14,000.
+  - Items are ranked by what they state. Secondary timeframes rank 2 lower.
+  - The lowest ranks go first (latest first within a rank). Data quality, close, trend, the
+    event study and setups are never dropped.
+  - Ids are renumbered, and an "Omitted for length: N items ([tf] k, ...)" line is added to
+    `missing`.
+  - `EvidencePack.body()` / `size()` are shared with the runner's prompt builder.
+- **Output checks** (`schemas._check_setups`, prompt `agents-v9`):
+  - "edge"-type wording (proven/validated/demonstrated/statistically significant/reliable
+    edge, signal or setup; "has an edge") is rejected unless a family is `demonstrated` in the
+    evidence. Negated phrases pass.
+  - An entry candidate that names a live setup must state its validation label.
+  - The technical role prompt says setups, patterns, Elliott counts and confluence are not
+    validated evidence.
+- **Report cache:** in memory, 32 entries, 10-minute TTL.
+  - Keyed on a hash of the bars, raw closes, the benchmark's bar count / last bar / close
+    sum, instrument metadata, freshness, gaps, window, notional, config hash and the day.
+  - Each call returns its own copy. Tests clear it automatically.
+- NVI/PVI vectorized (output identical to the loop on a 500-bar comparison).
+- **Trade plan:** a read-only `setup_evidence` block (live setups for the decided direction,
+  family labels, a note that it changes nothing). It is shown in the plan panel. Sizing and
+  the risk gate are unchanged.
+- **Frontend tests:** `findBy` timeout raised to 3 s. Two of five full runs had timing failures
+  on page-render tests under load; all later runs passed.
+
+**Real data (dev DB, quiet machine)**
+
+| | Pack before → after | Items dropped | Pack build (cold → warm) |
+|---|---|---|---|
+| Foolad | 13,109 → 13,137 | 1 | 1.76 s → 0.22 s |
+| BTC/USDT (1d+4h+1h) | 20,937 → 13,490 | 31 (13 of them 1d) | 1.75 s → 0.21 s |
+| EUR/USD | under cap | 0 | 1.47 s → 0.27 s |
+| AAPL | 13,731 → 13,467 | 3 | 3.44 s → 0.64 s |
+
+- `technical_report` on AAPL (11,554 bars): 2.19 s cold, 0.045-0.048 s cached.
+- `/analysis/technical` endpoint, first → repeat: Foolad 2.2 → 0.50 s, BTC 1.1 → 0.15 s,
+  EUR/USD 3.3 → 0.26 s, AAPL 4.8 → 0.68 s. The first calls ran while the test suite was
+  running, so they are slower than normal.
+- The cold report time itself did not drop by a third. Only repeated calls are faster.
+- Browser: Foolad, BTC, EUR/USD and AAPL pages render the setups/validation box; all API
+  calls returned 200.
+- **Environment issue:** Docker Desktop stopped mid-session. It was restarted
+  (`docker compose up -d --wait db`) before the browser checks.
+
+**Tests (executed 2026-10-25)**
+- Backend: 348 passed, 5 skipped, on PostgreSQL and on SQLite (sequential runs).
+- New in `tests/test_ta_integration.py` (6 tests):
+  - budget ranking, essentials kept, renumbering, omission note;
+  - a 1d+4h+1h synthetic pack under 14,000 characters with every timeframe's trend;
+  - edge wording rejected without a demonstrated family, allowed when negated or when one is
+    demonstrated;
+  - a setup label required in entries;
+  - cache hit, copy, config miss and new-bar miss;
+  - plan `setup_evidence` present, read-only, and not a risk check.
+- Changed: the TA-5 integration test now accepts the cycles item being dropped under the
+  budget, when the omission is recorded.
+- Frontend: 41 passed (1 new); `tsc` clean; ruff clean.
+
+**Before / after (technical analyst)**
+
+| Area | Before (2026-10-24 audit) | After TA-7 |
+|---|---|---|
+| Data quality | OHLC checks, gaps, freshness | + valid/degraded/insufficient/invalid state, spikes, stale runs, units, market rules |
+| Timeframes | 1d/4h/1h stored | + weekly/monthly from completed daily bars, MTF matrix with conflicts |
+| Indicators | 11 core | 60+ by family, no-look-ahead tests |
+| Structure / levels | pivot clusters, breakouts | + confirmed/provisional swings, BOS/CHOCH, multi-source zones with history, regime |
+| Volume | OBV, relative volume | + volume-flow family, anchored VWAP, estimated profile, tradability; order flow unavailable |
+| Patterns | none | candles, chart patterns, gaps, Fibonacci confluence, divergence |
+| Advanced | none | Elliott candidates (rules enforced, never definitive), cycles/seasonality, relative strength; breadth unavailable |
+| Validation | strategy backtests only | event study per signal family with costs, Holm, CIs, stability, regimes, labels; runtime look-ahead check |
+| Setups / confluence | none | candidate setups with invalidation, targets, R:R after costs, expiry; confluence by family group |
+| LLM boundary | evidence ids + number checks | + bounded digest, edge-claim and setup-label checks |
+| Speed | recomputed per call | cached per identical input |
+
+**Limitations**
+- The cache is per process and in memory. A restart or another worker recomputes.
+- Benchmark changes are detected by bar count, last bar and close sum. A corporate action that
+  changes only the benchmark's adjustment waits for the 10-minute TTL.
+- The edge check is a wording rule. It catches common phrasings, not every paraphrase.
+- The budget drops whole items. On BTC, 13 daily items (including VWAP, profile, patterns and
+  Fibonacci) are left out of the LLM pack, though still in the app.
+- Earlier limits remain:
+  - setup stops and targets are not simulated;
+  - Holm covers one series;
+  - survivorship bias is stated, not corrected;
+  - breadth, order flow and sectors are unavailable.
+
+The technical analyst upgrade (TA-1 to TA-7) is complete.
+
 ## Next step
 
-All 12 milestones are complete. Possible follow-ups:
+All 12 milestones and the technical analyst upgrade are complete. Possible follow-ups:
 - set the risk limits on the Risk page so plans can be approved;
 - add a second LLM provider key (e.g. Mistral) for model diversity on the board;
 - connect a fundamentals or news source;

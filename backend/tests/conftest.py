@@ -32,6 +32,14 @@ def alembic_config(url: str) -> Config:
 
 
 @pytest.fixture(autouse=True)
+def fresh_report_cache():
+    """Each test starts with an empty technical-report cache (databases differ per test)."""
+    from app.analysis.technical import clear_cache
+
+    clear_cache()
+
+
+@pytest.fixture(autouse=True)
 def no_real_forecast_model(monkeypatch):
     """Tests never load the real Kronos model (it may or may not be installed): the forecast
     analyst is 'unavailable' unless a test installs a fake sampler (see test_forecast.py)."""

@@ -6,6 +6,7 @@ Agents interpret evidence; they never compute or invent it. Missing data is list
 
 import hashlib
 import json
+import re
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime, timedelta
 
@@ -55,6 +56,21 @@ class EvidencePack:
 
     def to_dict(self) -> dict:
         return asdict(self)
+
+    def body(self) -> dict:
+        """What an agent is shown (the user message of its prompt)."""
+        return {
+            "instrument": self.instrument,
+            "evidence": [
+                {"id": e.id, "fact": e.statement, "source": e.source, "as_of": e.as_of}
+                for e in self.items
+            ],  # fmt: skip
+            "missing": self.missing,
+            "notes": self.notes,
+        }
+
+    def size(self) -> int:
+        return len(json.dumps(self.body(), ensure_ascii=False))
 
     def digest(self) -> str:
         """Hash of the evidence content (ignores build time) for caching/reproducibility."""
@@ -624,6 +640,9 @@ def _setup_items(pack: EvidencePack, r: dict, tf: str, src: str, at) -> None:
             by.setdefault(x["label"], []).append(name)
         parts = [f"{k} " + ("; ".join(by.get(k, [])) or "none") for k in ("demonstrated", "weak")]
         parts += [f"{k} {len(by[k])}" for k in ("none", "insufficient") if by.get(k)]
+        pack.context["validation"] = {
+            f"{x['family'].replace('_', ' ')} {x['direction']}": x["label"] for x in v["results"]
+        }
         look = "passed" if v["lookahead"].get("identical") else "not run"
         hz = v["horizon_bars"]
         pack.add("T", f"[{tf}] event study per signal family (next open to close {hz} bars "
@@ -633,6 +652,7 @@ def _setup_items(pack: EvidencePack, r: dict, tf: str, src: str, at) -> None:
         pack.missing.append(f"{tf}: setup validation {v.get('availability')}: {v.get('reason')}")
     mods = {m["module"]: m["findings"] for m in r["modules"]}
     live = [f for f in mods.get("setups", []) if f["status"] != "failed"][:2]
+    pack.context["setups"] = {f["name"]: f["details"]["validation"]["label"] for f in live}
     if live:
         txt = " | ".join(
             f"{f['name']} (signal {f['detected_at'][:10]}; invalidation "
@@ -644,6 +664,65 @@ def _setup_items(pack: EvidencePack, r: dict, tf: str, src: str, at) -> None:
         )  # fmt: skip
         pack.add("T", f"[{tf}] candidate setups (rules; no fill or size assumed): {txt}",
                  src, at)  # fmt: skip
+
+
+# Priority of technical items (higher = kept longer), by what the statement is about. Items of
+# secondary timeframes rank TF_PENALTY lower; ESSENTIAL items are never dropped.
+TECH_BUDGET = 11_500  # serialized pack body, chars: keeps the whole prompt under ~14k
+TF_PENALTY = 2
+ESSENTIAL = 10
+_RANKS = [  # matched at the start of the statement, after its "[tf] " tag
+    (r"data quality|last close|trend: |event study|candidate setups", 10),
+    (r"momentum: |tradability", 9),
+    (r"structure \(|regime \(|ATR\(14\) [\d.e+-]+ \(|inside zone", 8),
+    (r"Empirical|Locked sessions|Single-quote sessions", 7),
+    (r"(support|resistance) zone|ATR\(14\) reference|relative strength|SMA20", 6),
+    (
+        r"VWAP|volume profile|volume flow|chart patterns|range-position|\w+ \w+ divergence"
+        r"|\w+ breakout through",
+        5,
+    ),
+    (r"Fibonacci|gaps: |candlestick|cycles|relative volume|avg traded value", 4),
+    (r"Elliott", 3),
+]
+
+
+def _rank(statement: str, primary: str) -> int:
+    text = re.sub(r"^\[\w+\] ", "", statement)
+    base = next((r for pat, r in _RANKS if re.match(pat, text)), 5)
+    if base >= ESSENTIAL or statement.startswith(f"[{primary}]"):
+        return base
+    return base - TF_PENALTY
+
+
+def bound(pack: EvidencePack, primary: str, budget: int = TECH_BUDGET) -> None:
+    """Drop the lowest-ranked items (latest first within a rank) until the pack fits the budget,
+    record what was left out, and renumber the ids. Essential items always stay."""
+    if pack.size() <= budget:
+        return
+    order = sorted(
+        (i for i, e in enumerate(pack.items) if _rank(e.statement, primary) < ESSENTIAL),
+        key=lambda i: (_rank(pack.items[i].statement, primary), -i),
+    )
+    size, dropped = pack.size(), set()
+    for i in order:
+        if size <= budget:
+            break
+        e = pack.items[i]
+        size -= len(json.dumps({"id": e.id, "fact": e.statement, "source": e.source,
+                                "as_of": e.as_of}, ensure_ascii=False)) + 2  # fmt: skip
+        dropped.add(i)
+    by_tf: dict[str, int] = {}
+    for i in dropped:
+        tag = re.match(r"\[(\w+)\]", pack.items[i].statement)
+        by_tf[tag.group(1) if tag else "other"] = by_tf.get(tag.group(1) if tag else "other", 0) + 1
+    prefix = pack.items[0].id.rstrip("0123456789")
+    pack.items = [e for i, e in enumerate(pack.items) if i not in dropped]
+    for n, e in enumerate(pack.items, 1):
+        e.id = f"{prefix}{n}"
+    detail = ", ".join(f"[{k}] {v}" for k, v in sorted(by_tf.items()))
+    pack.missing.append(f"Omitted for length: {len(dropped)} lower-priority technical items "
+                        f"({detail}); they are shown in the app's technical report.")  # fmt: skip
 
 
 def technical_pack(session: Session, inst: Instrument) -> EvidencePack:
@@ -761,6 +840,7 @@ def technical_pack(session: Session, inst: Instrument) -> EvidencePack:
             _lock_items(pack, "T", inst, df, at, "[1d] ", full=False)
         pack.notes += [f"[{tf.value}] {w}" for w in r["warnings"]]
     pack.notes += [f"Source: {n}" for n in load_series(session, inst, tfs[0]).notes]
+    bound(pack, tfs[0].value)
     return pack
 
 

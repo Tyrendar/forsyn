@@ -1,11 +1,16 @@
 """Technical analysis report for one instrument and timeframe (deterministic, no LLM)."""
 
+import hashlib
+import json
+import threading
+import time
+from collections import OrderedDict
 from dataclasses import asdict
 from datetime import UTC, datetime
 
 import numpy as np
 import pandas as pd
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session, joinedload
 
 from app.analysis import indicators as ind
@@ -36,7 +41,7 @@ from app.analysis.zones import zones
 from app.marketdata import registry
 from app.marketdata.series import LoadedSeries, adjustment_mode, load_series
 from app.marketdata.types import Timeframe
-from app.models import AssetClass, Instrument, Venue
+from app.models import AssetClass, Bar, Instrument, Venue
 from app.quant.presets import constraints_for, cost_preset
 
 # Benchmarks for relative strength, by venue (and asset classes it applies to).
@@ -227,13 +232,78 @@ def indicator_library(df: pd.DataFrame) -> list[dict]:
     return rows
 
 
+# Report cache: the same inputs (bars, benchmark bars, instrument metadata, config, day) give the
+# same report, and the page, mtf view, evidence packs, planner and risk gate all ask for it.
+CACHE_SIZE, CACHE_TTL_S = 32, 600.0
+_cache: OrderedDict[str, tuple[float, str]] = OrderedDict()
+_lock = threading.Lock()
+
+
+def clear_cache() -> None:
+    with _lock:
+        _cache.clear()
+
+
+def _bench_stamp(session: Session, inst: Instrument, tf: Timeframe) -> tuple:
+    spec = BENCHMARKS.get(inst.venue.code)
+    if spec is None or (spec[2] and inst.asset_class not in spec[2]):
+        return ()
+    bid = session.scalar(
+        select(Instrument.id).join(Venue)
+        .where(Venue.code == spec[0], Instrument.external_id == spec[1])
+    )  # fmt: skip
+    if bid is None:
+        return ("not synced",)
+    row = session.execute(
+        select(func.count(), func.max(Bar.ts), func.sum(Bar.close))
+        .where(Bar.instrument_id == bid, Bar.timeframe == tf.value)
+    ).one()  # fmt: skip
+    return (bid, *map(str, row))
+
+
+def _cache_key(session: Session, ls: LoadedSeries, df: pd.DataFrame, window: int, now: datetime,
+               cfg: TechnicalConfig, notional: float | None) -> str:  # fmt: skip
+    inst = ls.instrument
+    parts = (
+        inst.id, inst.venue.code, inst.symbol, inst.external_id, str(inst.instrument_type),
+        str(inst.asset_class), inst.quote_currency,
+        *(getattr(inst, k, None) for k in ("price_unit", "volume_unit", "tick_size", "lot_size")),
+        ls.timeframe.value, ls.adjusted, ls.freshness, ls.bars_behind, repr(ls.gaps),
+        len(ls.calendar_days), str(ls.calendar_days[-1]) if ls.calendar_days else None,
+        int(pd.util.hash_pandas_object(df).sum()) if len(df) else 0,
+        hash(tuple(b.close for b in ls.rows)),
+        _bench_stamp(session, inst, ls.timeframe),
+        window, now.date().isoformat(), cfg.digest(), notional,
+    )  # fmt: skip
+    return hashlib.sha256(repr(parts).encode()).hexdigest()
+
+
 def technical_report(
     session: Session, ls: LoadedSeries, window: int = 500, now: datetime | None = None,
     cfg: TechnicalConfig | None = None, notional: float | None = None,
 ) -> dict:  # fmt: skip
-    """`notional`: optional position value (quote currency) to check against traded value."""
+    """`notional`: optional position value (quote currency) to check against traded value.
+
+    Cached for CACHE_TTL_S per identical inputs; every call returns its own copy."""
     now = now or datetime.now(UTC)
     cfg = cfg or current()
+    key = _cache_key(session, ls, ls.frame(), window, now, cfg, notional)
+    with _lock:
+        hit = _cache.get(key)
+        if hit and time.monotonic() - hit[0] < CACHE_TTL_S:
+            _cache.move_to_end(key)
+            return json.loads(hit[1])
+    text = json.dumps(_report(session, ls, window, now, cfg, notional))
+    with _lock:
+        _cache[key] = (time.monotonic(), text)
+        _cache.move_to_end(key)
+        while len(_cache) > CACHE_SIZE:
+            _cache.popitem(last=False)
+    return json.loads(text)
+
+
+def _report(session: Session, ls: LoadedSeries, window: int, now: datetime,
+            cfg: TechnicalConfig, notional: float | None) -> dict:  # fmt: skip
     df = ls.frame()
     inst, tf = ls.instrument, ls.timeframe
     rules = rules_for(inst)

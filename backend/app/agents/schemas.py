@@ -162,6 +162,7 @@ def check_report(
             )
         if last_close:
             _check_levels(report, last_close)
+        _check_setups(report, context or {})
     if isinstance(report, ForecastReport):
         _check_forecast(report, (context or {}).get("reliability") or {})
 
@@ -180,6 +181,42 @@ def _check_forecast(report: ForecastReport, measured: dict[str, str]) -> None:
         raise ValueError("with reliability 'none' the confidence must be <= 0.4")
     if report.reliability == "weak" and report.confidence > 0.6:
         raise ValueError("with reliability 'weak' the confidence must be <= 0.6")
+
+
+# "an edge", "validated signal", "statistically significant setup"... The wording a reader takes
+# as a claim of tested predictive value. Negated phrases ("no demonstrated edge") are allowed.
+_EDGE = re.compile(
+    r"\b(?:(?:proven|validated|demonstrated|statistically significant|reliable)\s+"
+    r"(?:edge|signal|setup|pattern)s?|(?:has|have|with|shows?|gives?|offers?)\s+an?\s+"
+    r"(?:\w+\s+)?edge)\b",
+    re.I,
+)
+_NEG = re.compile(r"\b(?:no|not|without|lacks?|never|none|nor|isn't|aren't)\b[^.;]{0,30}$", re.I)
+
+
+def _check_setups(report: TechnicalReport, context: dict) -> None:
+    """Setups are rule triggers: an edge may be claimed only for a family the event study labels
+    'demonstrated', and an entry built on a live setup must state that setup's label."""
+    labels = context.get("validation") or {}
+    if not any(v == "demonstrated" for v in labels.values()):
+        for t in claim_texts(report):
+            for m in _EDGE.finditer(t):
+                if not _NEG.search(t[: m.start()]):
+                    raise ValueError(
+                        f"'{m.group(0)}' claims a tested edge, but no signal family is "
+                        "'demonstrated' in the evidence; describe setups with their validation "
+                        "label (weak / none / insufficient) instead"
+                    )
+    for name, label in (context.get("setups") or {}).items():
+        family = name.rsplit(" ", 1)[0].lower()
+        word = label.replace("_", " ").lower()
+        for lv in report.entry_candidates:
+            d = lv.description.lower()
+            if family in d and word not in d:
+                raise ValueError(
+                    f"the entry '{lv.description[:80]}' uses the '{name}' setup: state its "
+                    f"validation label '{word}' from the evidence"
+                )
 
 
 def _check_levels(report: TechnicalReport, last_close: float) -> None:

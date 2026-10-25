@@ -18,7 +18,7 @@ from app.llm.preferences import ModelPreferences
 from app.models import AnalystReport, Instrument, WorkflowRun
 from app.workflow.engine import Ctx, register
 
-PROMPT_VERSION = "agents-v8"
+PROMPT_VERSION = "agents-v9"
 CACHE_DAYS = 7
 
 COMMON_RULES = """Rules:
@@ -41,7 +41,11 @@ loss candidates (where the setup is invalidated) and targets ONLY from levels, A
 the evidence. Every entry, stop and target must carry a price that appears in the evidence (a
 support/resistance level or an ATR reference level). Targets must lie in the direction of your
 bias and stops on the other side; if no evidence-based level fits, leave that list empty. Flag
-liquidity concerns. It is fine to propose no entry if the setup is unclear.""",
+liquidity concerns. It is fine to propose no entry if the setup is unclear.
+Candidate setups are rule triggers, not proven edges: when an entry uses one, name it with its
+validation label from the event-study evidence (demonstrated / weak / none / insufficient).
+Call something an edge only if its family is "demonstrated" there. Pattern names, Elliott counts
+and confluence counts are not validated evidence of predictive value.""",
     "quantitative": """You are the QUANTITATIVE ANALYST. Interpret return/risk statistics, tail
 risk, regime results and backtests. Emphasise sample size, out-of-sample vs in-sample results,
 costs and drawdowns. State a probability only if it follows directly from the evidence (e.g. a
@@ -78,15 +82,7 @@ def chosen(ctx: Ctx, role: str) -> tuple[str, str] | None:
 
 
 def messages(agent: str, pack: EvidencePack) -> list[dict]:
-    body = {
-        "instrument": pack.instrument,
-        "evidence": [
-            {"id": e.id, "fact": e.statement, "source": e.source, "as_of": e.as_of}
-            for e in pack.items
-        ],
-        "missing": pack.missing,
-        "notes": pack.notes,
-    }
+    body = pack.body()
     return [
         {"role": "system", "content": f"{ROLES[agent]}\n\n{COMMON_RULES}"},
         {

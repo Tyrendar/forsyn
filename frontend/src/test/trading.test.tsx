@@ -49,6 +49,27 @@ describe("Trade plan panel", () => {
     expect(screen.getByText(/Not sized: set capital and risk per trade/)).toBeInTheDocument();
     expect(screen.getByText(/Live execution is not implemented/)).toBeInTheDocument();
   });
+
+  it("shows the matching technical setups as read-only context", async () => {
+    const row: TradePlanRow = {
+      ...vetoed,
+      plan: {
+        ...vetoed.plan,
+        setup_evidence: {
+          availability: "available",
+          live_setups: [{ name: "breakout long", status: "provisional", signal: "2026-10-20T00:00:00+00:00",
+                          validation: "weak", rr_after_costs: 1.2 }],
+          family_labels: { breakout: "weak", mean_reversion: "insufficient" },
+          note: "Read-only. It does not change the entry, stop, size or the risk gate.",
+        },
+      },
+    };
+    mockFetch(() => [200, [row]]);
+    renderWithProviders(<TradePlanPanel instrumentId={7} />);
+    expect(await screen.findByText(/breakout long \(provisional, signal 2026-10-20, validation weak\)/)).toBeInTheDocument();
+    expect(screen.getByText(/Family labels: breakout weak, mean reversion insufficient/)).toBeInTheDocument();
+    expect(screen.getByText(/does not change the entry, stop, size or the risk gate/)).toBeInTheDocument();
+  });
 });
 
 describe("Risk settings page", () => {

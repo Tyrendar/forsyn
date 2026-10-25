@@ -769,6 +769,13 @@ export interface TradePlanBody {
   events?: { date: string; title: string; url: string | null }[];
   events_note?: string;
   limitations?: string[];
+  setup_evidence?: {
+    availability: string;
+    live_setups: { name: string; status: string; signal: string; validation: string;
+                   rr_after_costs: number | null }[];
+    family_labels: Record<string, string>;
+    note: string;
+  };
 }
 
 export interface RiskCheck { check: string; passed: boolean; severity: "veto" | "warn"; detail: string }

@@ -60,6 +60,35 @@ def market_view(db: Session, inst: Instrument) -> dict:
         "bars": len(df),
         "warnings": rep["warnings"],
         "data_quality": rep["data_quality"],
+        "setups": next(
+            (m["findings"] for m in rep.get("modules", []) if m["module"] == "setups"), []
+        ),  # fmt: skip
+        "validation": rep.get("validation") or {},
+    }
+
+
+def setup_evidence(mv: dict, direction: str) -> dict:
+    """Read-only context from the technical event study for the board's direction. It does not
+    change the entry, stop, size or any risk check."""
+    v = mv.get("validation") or {}
+    side = [r for r in v.get("results", []) if r["direction"] == direction]
+    return {
+        "live_setups": [
+            {
+                "name": f["name"],
+                "status": f["status"],
+                "signal": f["detected_at"],
+                "invalidation_price": f["invalidation_price"],
+                "rr_after_costs": f["details"]["reward_to_risk_after_costs"],
+                "validation": f["details"]["validation"]["label"],
+            }
+            for f in mv.get("setups", [])
+            if f["details"]["side"] == direction
+        ],  # fmt: skip
+        "family_labels": {r["family"]: r["label"] for r in side},
+        "availability": v.get("availability", "unavailable"),
+        "note": "Read-only, from the daily event study (next-open entry, fixed horizon, preset "
+        "costs). It does not change the entry, stop, size or the risk gate.",
     }
 
 
@@ -231,6 +260,7 @@ def build_plan(db: Session, inst: Instrument, review: BoardReview | None, s: Ris
         "targets": targets,
         "economics": econ,
         "size": _size(inst, s, entry["reference"], econ, mv["adv"]),
+        "setup_evidence": setup_evidence(mv, direction),
         "exits": {
             "entry_valid_bars": s.entry_valid_bars,
             "max_holding_bars": s.max_holding_bars,

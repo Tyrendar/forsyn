@@ -592,12 +592,12 @@ def volume_index(close: pd.Series, volume: pd.Series, negative: bool) -> pd.Seri
     out = np.full(len(v), np.nan)
     if len(v) == 0 or np.isnan(v[0]):
         return pd.Series(out, index=close.index)
+    moved = (v[1:] < v[:-1]) if negative else (v[1:] > v[:-1])
     out[0] = 1000.0
-    for i in range(1, len(v)):
-        if np.isnan(v[i]):
-            break  # unknown from here on
-        moved = v[i] < v[i - 1] if negative else v[i] > v[i - 1]
-        out[i] = out[i - 1] * (1 + pc[i]) if moved else out[i - 1]
+    out[1:] = 1000.0 * np.cumprod(np.where(moved, 1 + pc[1:], 1.0))
+    gone = np.flatnonzero(np.isnan(v))
+    if len(gone):
+        out[gone[0] :] = np.nan  # unknown from the first missing volume on
     return pd.Series(out, index=close.index)
 
 

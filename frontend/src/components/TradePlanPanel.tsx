@@ -131,6 +131,31 @@ export function TradePlanPanel({ instrumentId }: { instrumentId: number }) {
               <p className="text-xs text-muted-foreground">{p.exits.holding_period}</p>
             </>
           )}
+          {p.setup_evidence && (
+            <div>
+              <div className="text-xs font-medium text-muted-foreground">
+                Technical setups for this direction (read-only)
+              </div>
+              {p.setup_evidence.availability === "available" ? (
+                <p className="text-sm">
+                  {p.setup_evidence.live_setups.length
+                    ? p.setup_evidence.live_setups
+                        .map((x) => `${x.name} (${x.status}, signal ${x.signal.slice(0, 10)}, validation ${x.validation})`)
+                        .join("; ")
+                    : "No live setup in this direction."}{" "}
+                  <span className="text-muted-foreground">
+                    Family labels:{" "}
+                    {Object.entries(p.setup_evidence.family_labels)
+                      .map(([k, v]) => `${k.replace("_", " ")} ${v.replace("_", " ")}`)
+                      .join(", ")}
+                  </span>
+                </p>
+              ) : (
+                <p className="text-sm text-muted-foreground">Event study {p.setup_evidence.availability}.</p>
+              )}
+              <p className="text-xs text-muted-foreground">{p.setup_evidence.note}</p>
+            </div>
+          )}
           {p.events && (
             <div>
               <div className="text-xs font-medium text-muted-foreground">Recent filings</div>

@@ -129,6 +129,28 @@ SPY for US stocks/ETFs) and liquidity. The chart can overlay SMA 20/50/200, Boll
 lines, breakout markers and an RSI pane. API: `GET /api/instruments/{id}/analysis/technical` and
 `/analysis/mtf`.
 
+At a glance, every report carries:
+- a data-quality state, market rules and its methodology (calculation version, config hash);
+- indicators by family, structure, zones, regime and the multi-timeframe matrix;
+- volume flow, VWAP, an *estimated* volume profile and tradability;
+- patterns, gaps, Fibonacci, divergence, Elliott *candidates*, cycles and relative strength;
+- setups with their event-study validation, and family-group confluence.
+
+Modules that cannot be computed say so: `unavailable`, `insufficient` or `not_applicable`,
+with a reason. Order flow and breadth are always unavailable with current sources.
+
+Reports are cached in memory for 10 minutes per identical input: the same bars, benchmark
+bars, instrument metadata, config hash and day. A new bar or a config change recomputes the
+report.
+
+The technical analyst's evidence pack is bounded to about 14,000 characters:
+- lower-priority items (secondary timeframes first) are dropped and listed as omitted;
+- essentials (data quality, close, trend, event study, setups) always stay.
+
+Output checks reject:
+- calling anything an "edge" unless a signal family is *demonstrated* in the evidence;
+- entries built on a live setup that do not state its validation label.
+
 Conventions: EMA seeded with an SMA; RSI/ATR/ADX use Wilder smoothing; Bollinger uses population
 standard deviation. Indicators run over the full stored history, on adjusted prices where
 available, and never interpolate gaps. Volatility is annualized from the market's schedule.
@@ -421,7 +443,9 @@ conditional plan (no AI involved):
 - entry zone, stop and targets from computed support/resistance or ATR (each labelled);
 - reward-to-risk before and after costs;
 - a position size bounded by your limits;
-- cancellation rules, recent filings and limitations.
+- cancellation rules, recent filings and limitations;
+- read-only technical setup context for the decided direction: live setups and each signal
+  family's event-study label. It changes no level, size or check.
 
 WAIT / NO TRADE produce no plan. An **independent risk gate** re-reads the latest data,
 recomputes risk and reward-to-risk itself, and can veto any plan. It checks:

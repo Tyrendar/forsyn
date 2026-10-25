@@ -212,5 +212,8 @@ def test_report_and_evidence_across_markets(session, markets) -> None:  # noqa: 
         assert r["cycles"]["expiry_effects"]["available"] is False
         pack = technical_pack(session, inst)
         texts = [e.statement for e in pack.items]
-        assert any("cycles and seasonality" in t for t in texts), key
+        # low priority under the pack budget (TA-7): present, or dropped and recorded as such
+        assert any("cycles and seasonality" in t for t in texts) or any(
+            m.startswith("Omitted for length") for m in pack.missing
+        ), key
         assert any("Market breadth" in m for m in pack.missing), key
