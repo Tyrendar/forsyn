@@ -854,6 +854,7 @@ def quant_pack(session: Session, inst: Instrument) -> EvidencePack:
     tf = Timeframe.D1 if Timeframe.D1 in _timeframes(session, inst) else None
     if tf is None:
         pack.missing.append("No daily bars stored: statistics and backtests need daily history.")
+        _option_items(session, pack, inst)
         return pack
     ls = load_series(session, inst, tf, adjusted=_adjust(inst, tf))
     df = ls.frame()
@@ -863,6 +864,7 @@ def quant_pack(session: Session, inst: Instrument) -> EvidencePack:
             "hit rates, volatility forecasts, locked-session and cross-asset statistics, or "
             "backtests (need >= 100)."
         )
+        _option_items(session, pack, inst)
         return pack
     ppy, at, src = annualization(ls, df), df.index[-1].isoformat(), "calc:stats 1d"
     r = qs.simple_returns(df["close"])
@@ -958,10 +960,46 @@ def quant_pack(session: Session, inst: Instrument) -> EvidencePack:
         )
         pack.notes += [f"{name}: {w}" for w in res.warnings[2:]]
     _multiple_testing(pack, trials, ppy, at)
+    _option_items(session, pack, inst)
     pack.notes.append(
         "Backtests use next-bar execution; results describe the past, not the future."
     )
     return pack
+
+
+def _option_items(session: Session, pack: EvidencePack, inst: Instrument) -> None:
+    """Options on this underlying: a compact chain summary (never the chain itself)."""
+    from app.derivatives.valuation import chain
+    from app.models import InstrumentType
+
+    if inst.instrument_type == InstrumentType.OPTION:
+        return
+    c = chain(session, inst)
+    rows = [x for x in c["contracts"] if x["quotes"]]
+    if not rows:
+        if c["contracts"]:
+            pack.missing.append("Options: contracts listed but no quote snapshot stored.")
+        return
+    two = sum(1 for x in rows if x["quotes"].get("bid") and x["quotes"].get("ask"))
+    atm = (
+        "; ".join(
+            f"{a['expiry']} ({a['T_years'] * 365:.0f}d) {_pct(a['iv_mid'])} "
+            f"(K {_f(a['strike'], 6)} {a['right']})"
+            for a in c["atm"][:3]
+        )
+        or "none"
+    )
+    par = c["parity"]
+    ok = sum(1 for x in par if x["consistent"])
+    curve = c["rate_curve"]
+    status = ", ".join(f"{k} {v}" for k, v in sorted(c["status_counts"].items()))
+    pack.add("Q", f"Options on this underlying: {len(c['contracts'])} live contracts, {two} with "
+             f"two-sided quotes (latest snapshot); valuation status {status}. ATM midpoint IV "
+             f"(Black-Scholes-Merton, European exercise unverified, q = 0 assumed, rate "
+             f"{curve.get('curve')} {curve.get('kind')}): {atm}. Put-call parity within bid/ask "
+             f"and underlying costs: {ok} of {len(par)} strikes with two-sided pairs. IVs are "
+             "model readings of quotes, not forecasts or executable levels.",
+             "calc:options", c["as_of"])  # fmt: skip
 
 
 def _multiple_testing(pack: EvidencePack, trials, ppy, at) -> None:

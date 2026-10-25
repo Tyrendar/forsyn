@@ -12,9 +12,11 @@ from sqlalchemy.orm import joinedload
 
 from app.config import get_settings
 from app.db import SessionDep
+from app.derivatives import bsm, tse_options, valuation
 from app.derivatives import rates as rt
-from app.derivatives import tse_options
+from app.derivatives.iv import implied_vol
 from app.derivatives.quotes import mid
+from app.derivatives.results import Input, Result
 from app.marketdata import registry
 from app.marketdata.types import AdapterError
 from app.models import Instrument, InstrumentType, QuoteSnapshot
@@ -218,3 +220,73 @@ def put_user_rate(currency: str, body: UserRateIn, session: SessionDep) -> dict:
 @router.delete("/rates/{currency}/user", response_model=dict[str, Any])
 def delete_user_rate(currency: str, session: SessionDep) -> dict:
     return {"deleted": rt.clear_user_rate(session, currency)}
+
+
+@router.get("/instruments/{instrument_id}/options/valuation", response_model=dict[str, Any])
+def option_valuation(
+    instrument_id: int,
+    session: SessionDep,
+    as_of: datetime | None = None,
+    user_rate: bool = False,
+    sigma: float | None = None,
+) -> dict:
+    """Underlying: the chain with IVs, Greeks and parity checks. Option: one full valuation
+    (`sigma` overrides the midpoint IV). Point-in-time on `as_of`."""
+    inst = session.get(Instrument, instrument_id, options=[joinedload(Instrument.venue)])
+    if inst is None:
+        raise HTTPException(404, "Instrument not found")
+    if sigma is not None and not 0 < sigma <= bsm.LIMITS["sigma"]:
+        raise HTTPException(422, f"sigma must be in (0, {bsm.LIMITS['sigma']}]")
+    if inst.instrument_type == InstrumentType.OPTION:
+        return valuation.value(session, inst, as_of, sigma=sigma, user_rate=user_rate).to_dict()
+    return valuation.chain(session, inst, as_of, user_rate)
+
+
+class BsmIn(BaseModel):
+    spot: float = Field(gt=0)
+    strike: float = Field(gt=0)
+    years: float = Field(ge=0, le=100, description="time to expiry, ACT/365F")
+    rate: float = Field(ge=-5, le=5, description="continuously compounded")
+    dividend_yield: float = Field(0.0, ge=-5, le=5, description="continuously compounded")
+    sigma: float | None = Field(None, ge=0, le=10)
+    right: str = Field(pattern="^(call|put)$")
+    market_price: float | None = Field(None, gt=0, description="to solve the implied volatility")
+
+
+@router.post("/derivatives/bsm", response_model=dict[str, Any])
+def bsm_calculator(body: BsmIn) -> dict:
+    """Black-Scholes-Merton on caller-supplied inputs (European exercise assumed)."""
+    if body.sigma is None and body.market_price is None:
+        raise HTTPException(422, "give sigma (to price) and/or market_price (to solve IV)")
+    a = (body.spot, body.strike, body.years, body.rate, body.dividend_yield)
+    res = Result(
+        "valid",
+        "bsm_calculator",
+        bsm.MODEL,
+        bsm.VERSION,
+        inputs=[Input(k, v, "caller", None, "user") for k, v in body.model_dump().items()],
+        assumptions=[
+            "European exercise",
+            "constant rate, dividend yield and volatility",
+            "inputs supplied by the caller, not validated against a market",
+        ],
+    )
+    lo, hi = bsm.bounds(*a, body.right)
+    res.value |= {
+        "lower_bound": lo,
+        "upper_bound": hi,
+        "intrinsic": bsm.intrinsic(body.spot, body.strike, body.right),
+    }
+    if body.sigma is not None:
+        p = bsm.price(*a, body.sigma, body.right)
+        res.value |= {
+            "price": p.price,
+            "time_value": p.time_value,
+            "regime": p.regime,
+            "greeks": bsm.greeks(*a, body.sigma, body.right),
+        }
+    if body.market_price is not None:
+        res.value["implied_vol"] = implied_vol(body.market_price, *a, body.right)
+        if res.value["implied_vol"]["status"] != "converged":
+            res.degrade("analysis_incomplete", res.value["implied_vol"]["reason"])
+    return res.to_dict()

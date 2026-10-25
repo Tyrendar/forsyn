@@ -334,7 +334,7 @@ parameters are fixed in advance and never fitted to the data being evaluated.
 ## Derivatives inputs (options and rates)
 
 The quantitative engine is being extended to derivatives in milestones (see
-[PROJECT_STATUS.md](PROJECT_STATUS.md)). Q-1 adds the inputs; pricing comes in Q-2.
+[PROJECT_STATUS.md](PROJECT_STATUS.md)). Q-1 added the inputs, Q-2 the pricing core.
 
 - **TSE/IFB options:** `POST /api/derivatives/tse/sync` stores option contracts from TSETMC's
   option market watch. Each is linked to its underlying by the exchange's instrument code,
@@ -356,6 +356,34 @@ The quantitative engine is being extended to derivatives in milestones (see
     log discount factor, flagged when extrapolated).
   - A user override (`PUT /api/rates/{ccy}/user`) is stored as an assumption and used only
     when explicitly requested; it never replaces a market curve silently.
+
+**Pricing (Q-2).**
+- **Black-Scholes-Merton** for European options with a continuous dividend yield.
+  - Outputs: price, intrinsic and time value, no-arbitrage bounds.
+  - Expiry and zero volatility are handled as explicit cases, never with NaN or inf.
+- **Greeks:** 16 analytic Greeks (delta through vera), each checked against finite
+  differences in the tests.
+  - Units: vega per 1.00 vol, plus `vega_pct` per vol point; theta = -dV/dT per year, plus
+    `theta_day` per calendar day.
+- **Implied volatility:** Brent's method within a bracket, after a bounds check.
+  - Prices below the lower bound, at the upper bound, or with no time value return a status
+    and no IV.
+  - Every solve reports iterations, the residual and plausibility flags.
+- **Model selection** is contract-aware and deterministic:
+  - BSM for European contracts;
+  - unavailable for American contracts that may be exercised early, for futures underlyings
+    (Black-76, Q-4) and for unknown exercise styles.
+  - Unverified terms, unknown settlement, a dividend assumption or a proxy rate cap the
+    status at `indicative`.
+- **Valuation endpoint:** `GET /api/instruments/{id}/options/valuation?as_of=`.
+  - For an underlying: the chain with bid/ask/mid IVs, Greeks per contract, parity checks
+    and ATM IV by expiry.
+  - For an option: one full valuation (`sigma` overrides the midpoint IV).
+  - `POST /api/derivatives/bsm` is a calculator on caller-supplied inputs.
+- **Parity check:** put-call parity is tested against the quoted bid/ask range, widened by
+  the underlying's trading cost. A discrepancy is reported as such, not as an arbitrage.
+- **Quant analyst:** gets a one-line options summary (counts, ATM midpoint IV by expiry,
+  parity result and caveats), never the chain.
 
 ## AI providers (LLM infrastructure)
 

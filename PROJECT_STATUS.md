@@ -2058,7 +2058,7 @@ Plan approved 2026-10-25 with defaults:
 - `pip-audit`: certifi 2026.7.22 has PYSEC-2026-4320, fixed in 2026.10.19. Not upgraded
   without approval.
 
-**Next: Q-2, Black-Scholes-Merton core.** Acceptance criteria:
+**Q-2 acceptance criteria (as set after Q-1):**
 - BSM price for European calls and puts with a continuous dividend yield. A stable normal CDF
   (`scipy.special.ndtr`) and explicit handling of T → 0, σ → 0, deep ITM/OTM and invalid
   inputs (no NaN or inf).
@@ -2074,6 +2074,111 @@ Plan approved 2026-10-25 with defaults:
   futures-underlying contracts, and returns `unavailable` when inputs are missing, stale or
   inconsistent.
 - Known-value tests (Hull/Haug cases), IV recovery tests, and a real-data run on TSE chains.
+
+### Q-2: Black-Scholes-Merton core (2026-10-25)
+
+**Built**
+- `derivatives/bsm.py`:
+  - **Price:** with `scipy.special.ndtr`, input validation with plausibility limits
+    (|r|, |q| <= 5; sigma <= 10; T <= 100 years), and explicit expired and zero-volatility
+    regimes. Results are clamped into the bounds against tail rounding.
+  - **Bounds and parity:** no-arbitrage bounds and the parity gap.
+  - **Greeks:** delta, gamma, vega, theta, rho, epsilon, vanna, volga, charm, speed, zomma,
+    color, veta and vera, with documented units. They are None (not zero) where undefined.
+- `derivatives/iv.py`:
+  - checks the bounds first;
+  - returns `no_extrinsic_value` when the price equals the lower bound;
+  - solves with Brent on [1e-4, 10] (xtol 1e-10);
+  - reports a status for each failure (invalid, expired, below/above bound, below/above the
+    volatility range, not converged), plus iterations, the residual and
+    `implausible_level` / `low_vega` flags.
+- `derivatives/selection.py`: the deterministic rules of the model-selection requirement,
+  with rejected models and alternatives in the output.
+- `derivatives/valuation.py`:
+  - **Inputs:** point-in-time (latest snapshot at or before `as_of`); T to the 12:30 Tehran
+    close on expiry, ACT/365F; the curve's zero rate at T; q = 0 disclosed as a convention.
+  - **IVs:** from bid, ask and midpoint, and from the last trade only if the contract traded.
+  - **Greeks:** at the midpoint IV or a supplied sigma, per unit and per contract.
+  - **Checks:** ask against the lower bound and bid against the upper bound; a warning when
+    the underlying's last daily bar was locked at one price.
+  - **Chain:** parity per strike against bid/ask ranges widened by the underlying's preset
+    round-trip cost, the implied rate from midpoints, and ATM IV per expiry.
+- **API:** `GET /api/instruments/{id}/options/valuation` (chain or contract),
+  `POST /api/derivatives/bsm` (calculator).
+- **Quant evidence:** one compact options item for underlyings with stored options. It is
+  also emitted when no daily bars are stored.
+
+**Real data (dev DB, snapshot 2026-10-25 outside session hours)**
+- 26 underlyings, 1,580 live contracts, valued in 2.5 s. **All `indicative`**: exercise style
+  unverified, settlement unknown, q = 0, and short expiries extrapolate the rate curve.
+- **Midpoint IV:**
+  - converged for 386;
+  - below the no-arbitrage lower bound for 101 (mostly deep in-the-money calls);
+  - above the upper bound or the volatility range for 4;
+  - the rest have no two-sided quote.
+- **ATM midpoint IV:** median 78%, range 24-173% across 45 expiries.
+- **Put-call parity:** 62 of 96 two-sided pairs are consistent within spreads and
+  underlying costs; 34 are not.
+  - Example: تاصیکو's two pairs imply rates of −256% and −47%.
+  - Likely causes: underlying last trades that are not tradable (limit queues),
+    non-simultaneous quotes, and treasury-bill rates differing from traders' financing
+    costs. They are reported as data findings, not arbitrage.
+- **Fixed during the build:**
+  - `brentq` rejected the relative tolerance (4×2.2e-16 is below its 4·eps minimum), so
+    every solve failed. Caught by the recovery grid before any real-data use.
+  - Options evidence was skipped for underlyings without daily bars.
+
+**Tests (executed 2026-10-25)**
+- Backend: 440 passed, 5 skipped, on SQLite and on PostgreSQL (sequential runs); ruff clean.
+- Frontend: not changed in Q-2.
+- New in `tests/test_derivatives_pricing.py` (83 tests, 72 of them the parametrized Greek
+  checks):
+  - Hull and Haug known values; parity, bounds and finiteness over a 216-point grid (spot
+    70-130, T 0.02-3 years, r 0/30%, q 0/5%, sigma 5-120%);
+  - monotonicity in spot, strike, vol, rate and dividend, plus a deep in-the-money put that
+    loses value with time (so time monotonicity is not imposed);
+  - degenerate and invalid inputs;
+  - all 14 FD-checked Greeks on 72 grid points, plus theta;
+  - IV recovery (error < 1e-7; every unsolved price has no time value) and every failure
+    status;
+  - model selection for European, unverified, American put/call, dividends, futures,
+    unknown style, expired, missing terms and non-options;
+  - valuation recovering a planted IV of 0.45 from synthetic quotes, with per-contract
+    scaling and input provenance;
+  - refusals without a curve, before the snapshot, after expiry, or without a user
+    override;
+  - the locked-underlying warning, a parity discrepancy, ATM selection, the API and
+    calculator, and the quant-pack summary.
+
+**Limitations**
+- No TSE valuation can be `valid` until the contract specification (exercise style,
+  settlement) is verified and a dividend source exists.
+- Dividends: q = 0 for every underlying. TSE companies pay annual cash dividends after their
+  AGMs; an expiry spanning an ex-date makes calls too expensive and puts too cheap.
+- TSETMC quotes have no timestamps, so option and underlying prices may not be simultaneous.
+- Option commissions are not modelled in the parity check (only the underlying's costs and
+  the quoted spreads).
+- No UI yet (planned with the smile/term-structure views in Q-3).
+
+**Next: Q-3, volatility analytics.** Acceptance criteria:
+- Realized volatility (close-to-close, Parkinson, Yang-Zhang, reusing `indicators.py`) at
+  horizons matched to each expiry.
+- **IV history:**
+  - from TSETMC daily closes of option instruments (labelled close-based, not quotes) and
+    from stored snapshots;
+  - IV rank = (IV − min) / (max − min) and IV percentile = share of days with a lower IV,
+    with lookback and missing-data rules documented and kept distinct.
+- **Smile by forward moneyness ln(K/F) and by delta:** skew slope, curvature, risk-reversal
+  and butterfly where both wings exist.
+- **Term structure:** ATM IV across expiries, slope, front-back spread, using actual time to
+  each expiry.
+- **SVI fit per expiry:**
+  - minimum-coverage rules, outlier detection, residuals;
+  - butterfly (density) and calendar (total variance) arbitrage checks;
+  - extrapolation warnings;
+  - raw quotes never overwritten.
+- A UI: chain table with IVs and flags, a smile chart and a term-structure chart.
+- Real-data run on TSE chains, recording how many expiries meet the coverage rules.
 
 ## Next step
 
