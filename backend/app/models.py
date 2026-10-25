@@ -44,6 +44,7 @@ class InstrumentType(StrEnum):
     FUTURE = "future"
     CFD = "cfd"
     INDEX = "index"
+    OPTION = "option"
 
 
 def _enum(cls: type[StrEnum]) -> Enum:
@@ -95,10 +96,23 @@ class Instrument(TimestampMixin, Base):
     volume_unit: Mapped[str | None] = mapped_column(String(48))
     tick_size: Mapped[float | None] = mapped_column(Double)  # minimum price increment
     lot_size: Mapped[float | None] = mapped_column(Double)  # minimum quantity increment
+    # Derivative contract terms. None = not provided by an authoritative source (never guessed
+    # from the ticker); `terms_source` says where the stored terms came from.
+    underlying_id: Mapped[int | None] = mapped_column(
+        ForeignKey("instruments.id", ondelete="SET NULL"), index=True
+    )
+    contract_multiplier: Mapped[float | None] = mapped_column(Double)  # underlying units
+    strike: Mapped[float | None] = mapped_column(Double)  # in the quote currency
+    expiry_date: Mapped[date | None] = mapped_column(Date)  # exchange-local last trading day
+    option_right: Mapped[str | None] = mapped_column(String(4))  # call | put
+    exercise_style: Mapped[str | None] = mapped_column(String(16))  # european | american
+    settlement: Mapped[str | None] = mapped_column(String(16))  # physical | cash
+    terms_source: Mapped[str | None] = mapped_column(String(200))
     # Normalized symbol + names (Persian letters unified, ZWNJ removed) for search.
     search_text: Mapped[str] = mapped_column(String(600), default="", server_default="")
 
     venue: Mapped[Venue] = relationship(back_populates="instruments")
+    underlying: Mapped["Instrument | None"] = relationship(remote_side=[id])
 
 
 @event.listens_for(Instrument, "before_insert")
@@ -469,6 +483,61 @@ class ModelPreferencesRow(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     values: Mapped[dict] = mapped_column(JSON)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class QuoteSnapshot(Base):
+    """A best bid/ask snapshot of one instrument as published by its source.
+
+    `ts` is when the quote was valid: the source's own timestamp when it provides one, else the
+    retrieval time (`ts_basis` says which). Point-in-time use: only snapshots with ts <= the
+    decision time may be used. `flags` are the quote checks computed at ingestion."""
+
+    __tablename__ = "quote_snapshots"
+    __table_args__ = (UniqueConstraint("instrument_id", "ts", "source"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    instrument_id: Mapped[int] = mapped_column(
+        ForeignKey("instruments.id", ondelete="CASCADE"), index=True
+    )
+    ts: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    ts_basis: Mapped[str] = mapped_column(String(16))  # source | retrieval
+    source: Mapped[str] = mapped_column(String(32))
+    retrieved_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    bid: Mapped[float | None] = mapped_column(Double)
+    bid_size: Mapped[float | None] = mapped_column(Double)
+    ask: Mapped[float | None] = mapped_column(Double)
+    ask_size: Mapped[float | None] = mapped_column(Double)
+    last: Mapped[float | None] = mapped_column(Double)
+    close: Mapped[float | None] = mapped_column(Double)  # source's reference/closing price
+    volume: Mapped[float | None] = mapped_column(Double)
+    trades: Mapped[int | None] = mapped_column(Integer)
+    open_interest: Mapped[float | None] = mapped_column(Double)
+    underlying_price: Mapped[float | None] = mapped_column(Double)
+    flags: Mapped[list] = mapped_column(JSON, default=list)
+
+
+class RatePoint(Base):
+    """One point of an interest-rate curve on one day.
+
+    `kind`: market (derived from traded prices), proxy (a published rate used as an
+    approximation, e.g. constant-maturity yields as zero rates) or user (an entered assumption).
+    Rates are stored continuously compounded (ACT/365F) and as annual effective."""
+
+    __tablename__ = "rate_points"
+    __table_args__ = (UniqueConstraint("curve", "as_of", "maturity"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    curve: Mapped[str] = mapped_column(String(48), index=True)  # e.g. IRR-TBILL, USD-CMT
+    currency: Mapped[str] = mapped_column(String(8), index=True)
+    kind: Mapped[str] = mapped_column(String(8))  # market | proxy | user
+    as_of: Mapped[date] = mapped_column(Date)
+    maturity: Mapped[date] = mapped_column(Date)
+    tenor_days: Mapped[int] = mapped_column(Integer)
+    rate_cc: Mapped[float] = mapped_column(Double)
+    rate_annual: Mapped[float] = mapped_column(Double)
+    source: Mapped[str] = mapped_column(String(64))
+    retrieved_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    detail: Mapped[dict] = mapped_column(JSON, default=dict)  # inputs, quote basis, flags
 
 
 class ForecastCache(Base):

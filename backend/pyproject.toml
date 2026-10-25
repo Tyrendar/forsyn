@@ -18,6 +18,8 @@ dependencies = [
     "numpy>=2.1",
     "pandas>=2.2",
     "scipy>=1.14",
+    "statsmodels>=0.14",  # stationarity, ARIMA, cointegration (BSD)
+    "arch>=7.0",  # GJR/EGARCH volatility models (NCSA)
 ]
 
 [project.optional-dependencies]

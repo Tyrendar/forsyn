@@ -331,6 +331,32 @@ parameters are fixed in advance and never fitted to the data being evaluated.
   and warnings. Every run is stored with its inputs, data range and code version.
 - Backtests describe the past under stated assumptions. They are not forecasts.
 
+## Derivatives inputs (options and rates)
+
+The quantitative engine is being extended to derivatives in milestones (see
+[PROJECT_STATUS.md](PROJECT_STATUS.md)). Q-1 adds the inputs; pricing comes in Q-2.
+
+- **TSE/IFB options:** `POST /api/derivatives/tse/sync` stores option contracts from TSETMC's
+  option market watch. Each is linked to its underlying by the exchange's instrument code,
+  with strike, expiry, contract size and call/put taken from the feed's fields. The Persian
+  contract name is used only as a cross-check; a contract whose name disagrees is skipped.
+  - Every sync also stores one quote snapshot per contract (bid/ask with sizes, last, close,
+    volume, open interest, underlying price) with quote checks: missing sides, crossed or
+    locked, wide spread, minimum-price quotes, no trade, above the theoretical upper bound,
+    expired and outside the session.
+  - `GET /api/instruments/{id}/options?as_of=...` returns the chain with the latest snapshot
+    taken at or before `as_of`, so past analyses never see later quotes. The midpoint is not
+    an executable price.
+  - Exercise style is recorded as European from a secondary source (unverified); settlement
+    is unknown. Underlyings must be synced first.
+- **Rates:** `POST /api/rates/sync` builds:
+  - `IRR-TBILL`: zero rates implied by treasury bills (اخزا), market-implied;
+  - `USD-CMT`: FRED constant-maturity yields, a labelled proxy.
+  - `GET /api/rates/{ccy}?on=` returns the latest curve on or before a date (interpolated in
+    log discount factor, flagged when extrapolated).
+  - A user override (`PUT /api/rates/{ccy}/user`) is stored as an assumption and used only
+    when explicitly requested; it never replaces a market curve silently.
+
 ## AI providers (LLM infrastructure)
 
 Free tiers only; the analytics never depend on them. Add one or more keys to `.env` (see

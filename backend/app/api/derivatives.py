@@ -1,0 +1,220 @@
+"""Derivatives market inputs: option contracts and quote snapshots, interest-rate curves."""
+
+from collections.abc import Callable
+from datetime import UTC, date, datetime
+from typing import Annotated, Any
+
+import requests
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field
+from sqlalchemy import func, select
+from sqlalchemy.orm import joinedload
+
+from app.config import get_settings
+from app.db import SessionDep
+from app.derivatives import rates as rt
+from app.derivatives import tse_options
+from app.derivatives.quotes import mid
+from app.marketdata import registry
+from app.marketdata.types import AdapterError
+from app.models import Instrument, InstrumentType, QuoteSnapshot
+
+router = APIRouter(tags=["derivatives"])
+
+
+def tsetmc_get() -> Callable[[str], object]:
+    if not get_settings().iran_markets:
+        raise HTTPException(409, "Iranian markets are disabled (FORSYN_IRAN_MARKETS=false)")
+    return registry.tsetmc_client().get
+
+
+def fred_fetch() -> Callable[[str], str]:
+    proxy = get_settings().marketdata_proxy
+    p = proxy.get_secret_value() if proxy else None
+
+    def fetch(url: str) -> str:
+        r = requests.get(
+            url,
+            timeout=30,
+            proxies={"http": p, "https": p} if p else None,
+            headers={"User-Agent": "Mozilla/5.0 (Forsyn research app)"},
+        )
+        r.raise_for_status()
+        return r.text
+
+    return fetch
+
+
+TsetmcGet = Annotated[Callable[[str], object], Depends(tsetmc_get)]
+FredFetch = Annotated[Callable[[str], str], Depends(fred_fetch)]
+
+
+@router.post("/derivatives/tse/sync", response_model=dict[str, Any])
+def sync_tse_options(session: SessionDep, get: TsetmcGet) -> dict:
+    """Option contracts (for underlyings already synced) and one quote snapshot per contract."""
+    try:
+        return tse_options.sync(session, get)
+    except AdapterError as exc:
+        session.rollback()
+        raise HTTPException(502, f"TSETMC option feed failed: {exc}") from exc
+
+
+def _snapshot(s: QuoteSnapshot | None, now: datetime) -> dict | None:
+    if s is None:
+        return None
+    ts = s.ts if s.ts.tzinfo else s.ts.replace(tzinfo=UTC)
+    return {
+        "ts": ts.isoformat(),
+        "ts_basis": s.ts_basis,
+        "source": s.source,
+        "age_minutes": round((now - ts).total_seconds() / 60, 1),
+        "bid": s.bid,
+        "bid_size": s.bid_size,
+        "ask": s.ask,
+        "ask_size": s.ask_size,
+        "mid": mid(s.bid, s.ask),
+        "last": s.last,
+        "close": s.close,
+        "volume": s.volume,
+        "trades": s.trades,
+        "open_interest": s.open_interest,
+        "underlying_price": s.underlying_price,
+        "flags": s.flags,
+    }
+
+
+def _terms(i: Instrument) -> dict:
+    return {
+        "id": i.id,
+        "symbol": i.symbol,
+        "name": i.name,
+        "right": i.option_right,
+        "strike": i.strike,
+        "expiry": i.expiry_date.isoformat() if i.expiry_date else None,
+        "multiplier": i.contract_multiplier,
+        "exercise_style": i.exercise_style,
+        "settlement": i.settlement,
+        "terms_source": i.terms_source,
+        "active": i.is_active,
+    }
+
+
+@router.get("/instruments/{instrument_id}/options", response_model=dict[str, Any])
+def option_chain(
+    instrument_id: int,
+    session: SessionDep,
+    as_of: datetime | None = None,
+    include_expired: bool = False,
+) -> dict:
+    """The option chain of an underlying (or one option's terms), with the latest quote snapshot
+    taken at or before `as_of` (point-in-time; default now)."""
+    inst = session.get(Instrument, instrument_id, options=[joinedload(Instrument.venue)])
+    if inst is None:
+        raise HTTPException(404, "Instrument not found")
+    now = as_of or datetime.now(UTC)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=UTC)
+    if inst.instrument_type == InstrumentType.OPTION:
+        opts = [inst]
+    else:
+        q = select(Instrument).where(
+            Instrument.underlying_id == inst.id, Instrument.instrument_type == InstrumentType.OPTION
+        )
+        if not include_expired:
+            q = q.where(Instrument.expiry_date >= now.date())
+        opts = list(session.scalars(q.order_by(Instrument.expiry_date, Instrument.strike)))
+    latest = (
+        select(QuoteSnapshot.instrument_id, func.max(QuoteSnapshot.ts).label("ts"))
+        .where(QuoteSnapshot.instrument_id.in_([o.id for o in opts]), QuoteSnapshot.ts <= now)
+        .group_by(QuoteSnapshot.instrument_id)
+        .subquery()
+    )
+    snaps = {
+        s.instrument_id: s
+        for s in session.scalars(
+            select(QuoteSnapshot).join(
+                latest,
+                (QuoteSnapshot.instrument_id == latest.c.instrument_id)
+                & (QuoteSnapshot.ts == latest.c.ts),
+            )
+        )
+    }
+    expiries: dict[str, list] = {}
+    for o in opts:
+        key = o.expiry_date.isoformat() if o.expiry_date else "unknown"
+        expiries.setdefault(key, []).append(_terms(o) | {"quote": _snapshot(snaps.get(o.id), now)})
+    return {
+        "instrument_id": inst.id,
+        "symbol": inst.symbol,
+        "as_of": now.isoformat(),
+        "expiries": [
+            {
+                "expiry": k,
+                "days": (date.fromisoformat(k) - now.date()).days if k != "unknown" else None,
+                "contracts": v,
+            }
+            for k, v in expiries.items()
+        ],
+        "notes": [
+            "Quotes are snapshots from the source; the midpoint is not an executable price.",
+            "TSETMC rows carry no quote timestamp: ts is the retrieval time (ts_basis).",
+            "Exercise style is from a secondary source and unverified; settlement is unknown.",
+        ]
+        if opts
+        else ["No option contracts stored for this instrument."],
+    }
+
+
+@router.post("/rates/sync", response_model=dict[str, Any])
+def sync_rates(session: SessionDep, get: TsetmcGet, fetch: FredFetch, currency: str = "all"):
+    """Rebuild today's IRR treasury-bill curve and/or the USD constant-maturity proxy curve."""
+    now, out = datetime.now(UTC), {}
+    jobs = {"IRR": lambda: rt.bill_points(get, now), "USD": lambda: rt.fred_points(fetch, now)}
+    for ccy, job in jobs.items():
+        if currency.upper() not in ("ALL", ccy):
+            continue
+        try:
+            pts, skipped = job()
+            out[ccy] = {"stored": rt.store(session, pts), "skipped": skipped}
+        except (AdapterError, requests.RequestException) as exc:
+            session.rollback()
+            out[ccy] = {"stored": 0, "error": f"{type(exc).__name__}: {str(exc)[:200]}"}
+    return out
+
+
+@router.get("/rates/{currency}", response_model=dict[str, Any])
+def get_rates(currency: str, session: SessionDep, on: date | None = None, user: bool = False):
+    curve, why = rt.load_curve(session, currency, on, user)
+    if curve is None:
+        return {"currency": currency.upper(), "available": False, "reason": why}
+    samples = []
+    for days in (30, 91, 182, 365):
+        r, flags = curve.zero(days / 365)
+        samples.append({"days": days, "rate_cc": r, "flags": flags})
+    age = ((on or datetime.now(UTC).date()) - curve.as_of).days
+    return {
+        "currency": curve.currency,
+        "available": True,
+        **curve.to_dict(),
+        "age_days": age,
+        "samples": samples,
+    }
+
+
+class UserRateIn(BaseModel):
+    rate_annual: float = Field(description="annual effective, decimal (0.3 = 30%)")
+    note: str = Field(min_length=3, max_length=300, description="why this assumption")
+
+
+@router.put("/rates/{currency}/user", response_model=dict[str, Any])
+def put_user_rate(currency: str, body: UserRateIn, session: SessionDep) -> dict:
+    try:
+        p = rt.set_user_rate(session, currency, body.rate_annual, body.note)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    return {k: (v.isoformat() if isinstance(v, date | datetime) else v) for k, v in p.items()}
+
+
+@router.delete("/rates/{currency}/user", response_model=dict[str, Any])
+def delete_user_rate(currency: str, session: SessionDep) -> dict:
+    return {"deleted": rt.clear_user_rate(session, currency)}

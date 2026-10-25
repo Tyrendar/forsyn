@@ -1901,6 +1901,180 @@ unavailable.
 
 The technical analyst upgrade (TA-1 to TA-7) is complete.
 
+## Quantitative engine upgrade: derivatives, volatility, portfolio, risk (started 2026-10-25)
+
+Goal: complete the quantitative analyst with derivatives pricing, volatility analytics,
+portfolio construction and nonlinear risk, all computed in code; the LLM only interprets.
+Model choice is contract-aware and returns `unavailable` / `analysis_incomplete` instead of a
+number when inputs or assumptions do not support one.
+
+Plan approved 2026-10-25 with defaults:
+- TSE/IFB options first (the only options data reachable without VPN);
+- IRR rates from treasury bills plus a labelled user override;
+- statsmodels and arch added;
+- crypto options blocked until a proxy is set.
+
+**Discovery (2026-10-25)**
+- Every existing calculation is deterministic. No numeric result comes from an LLM; analyst
+  outputs are checked against the evidence numbers.
+- **Reachable data:**
+  - TSETMC option market watch: authoritative contract fields, five-level depth, open
+    interest;
+  - TSETMC treasury bills;
+  - FRED CSV;
+  - KuCoin Futures funding history.
+- **Blocked or unofficial:** Deribit (HTTP 403 from this network); Yahoo options (crumb,
+  unofficial).
+- **Missing everywhere:** historical option quotes. Only daily closes of option instruments
+  exist on TSETMC, plus forward snapshots stored from now on.
+
+**Feature inventory (before Q-1)**
+
+| Capability | Status | Notes |
+|---|---|---|
+| Return distribution, Sharpe CI, drawdown, VaR/ES (historical) | IMPLEMENTED_AND_TESTED | `quant/stats.py` |
+| Autocorrelation, seasonality | IMPLEMENTED_AND_TESTED | technical cycles module (TA-5) |
+| Stationarity, structural breaks | MISSING | statsmodels approved |
+| EWMA, GARCH(1,1) volatility | IMPLEMENTED_AND_TESTED | band-breach calibration only |
+| GJR/EGARCH, HAR-RV, QLIKE / out-of-sample vol evaluation | MISSING | arch approved |
+| ARIMA, regression, ML forecasting | MISSING | |
+| Forecast evaluation | PARTIALLY_IMPLEMENTED | Kronos walk-forward track record |
+| Factors, cross-sectional ranking | BLOCKED_BY_DATA | bars are fetched per instrument, no full-universe history |
+| Regime detection, event studies | IMPLEMENTED_AND_TESTED | TA-2 regimes, TA-6 event studies, conditional studies |
+| Cointegration, relative value | MISSING | |
+| Portfolio optimization | MISSING | only a correlation matrix endpoint |
+| Single-instrument backtests, costs, walk-forward, deflated Sharpe | IMPLEMENTED_AND_TESTED | `quant/backtest.py` |
+| Experiment tracking | PARTIALLY_IMPLEMENTED | backtest runs stored with inputs and code version |
+| Model monitoring | PARTIALLY_IMPLEMENTED | Kronos track record only |
+| Instrument ids, units, tick/lot | IMPLEMENTED_AND_TESTED | |
+| Underlying link, multiplier, strike, expiry, right, exercise, settlement | MISSING | → Q-1 |
+| Dividends | PARTIALLY_IMPLEMENTED | observed (Yahoo, TSE adjustments); no forward dividends |
+| Rate curves | MISSING | → Q-1 |
+| Funding rates | PARTIALLY_IMPLEMENTED | constant cost assumption; history reachable |
+| Bid/ask quotes and quote checks | MISSING | → Q-1 (options) |
+| BSM, Greeks, IV, parity, bounds | MISSING | → Q-2 |
+| Smiles, term structure, surfaces, arbitrage checks | MISSING | → Q-3; TSE chains are thin |
+| Black-76 | NOT_APPLICABLE | no options on futures in reachable data; implemented and tested for completeness in Q-4 |
+| Trees, American exercise, Monte Carlo | MISSING | → Q-4 |
+| Heston, SABR, local volatility | BLOCKED_BY_DATA | chains too thin to calibrate; deferred |
+| Option strategy payoffs, Greek aggregation | MISSING | → Q-5 |
+| Delta-hedged and volatility-premium research | BLOCKED_BY_DATA | needs a quote history; stored snapshots start now |
+| Perpetual funding, basis, open interest | PARTIALLY_IMPLEMENTED | → Q-6 |
+| Dated futures, forward curves | BLOCKED_BY_DATA | Yahoo continuous futures only |
+| Swaps | NOT_APPLICABLE | no data or contracts |
+| Stress tests, nonlinear portfolio risk | MISSING | → Q-7 |
+| Risk gate (linear, single position) | IMPLEMENTED_AND_TESTED | |
+| Crypto options | BLOCKED_BY_DATA | Deribit 403 without proxy |
+
+**Milestones**
+- Q-1: instrument and contract terms, TSE option sync with quote checks, rate curves, result
+  schema.
+- Q-2: Black-Scholes-Merton with bounds, parity, analytic and finite-difference Greeks, the IV
+  solver and contract-aware model selection.
+- Q-3: realized and implied volatility history, IV rank/percentile, smile, term structure,
+  SVI fit with arbitrage checks.
+- Q-4: Black-76, binomial/trinomial trees with American exercise and discrete dividends, Monte
+  Carlo with variance reduction.
+- Q-5: strategy payoff engine, multi-leg Greeks, scenario grids, TSE constraints.
+- Q-6: GJR/EGARCH/HAR forecasts with QLIKE; perpetual funding, basis and open interest.
+- Q-7: portfolio construction, stress tests, full-repricing risk into the risk gate.
+- Q-8: stationarity/breaks, ARIMA and cointegration baselines, experiment tracking,
+  integration into the quant analyst, docs and the final feature matrix.
+
+### Q-1: Derivatives foundation (2026-10-25)
+
+**Built**
+- **Migration 0014:**
+  - instrument columns `underlying_id`, `contract_multiplier`, `strike`, `expiry_date`,
+    `option_right`, `exercise_style`, `settlement`, `terms_source`;
+  - instrument type `option`;
+  - tables `quote_snapshots` and `rate_points`.
+- `app/derivatives/results.py`: `Result` with status valid / indicative / unavailable /
+  analysis_incomplete (it can only be degraded), inputs with provenance, checks, assumptions
+  and alternatives.
+- `app/derivatives/tse_options.py`:
+  - **Terms:** from the TSETMC option market watch fields, cross-checked against the Persian
+    contract name (4- and 2-digit Solar years); mismatches are skipped.
+  - **Links:** underlyings by exchange code; contracts whose underlying is not stored are
+    skipped and counted.
+  - **Lifecycle:** contracts no longer listed are deactivated.
+  - **Snapshots:** one per contract per sync, at retrieval time.
+- `app/derivatives/quotes.py`: quote checks (see README) and a session-hours check.
+  Staleness is judged at use time.
+- `app/derivatives/rates.py`:
+  - treasury-bill zero rates (maturity from both official names, which must agree; midpoint
+    or close basis; bid and ask rates kept);
+  - the FRED CMT proxy curve;
+  - a user override;
+  - interpolation in log discount factor;
+  - point-in-time curve loading that never substitutes another curve.
+- **API:** `POST /api/derivatives/tse/sync`, `GET /api/instruments/{id}/options`,
+  `POST /api/rates/sync`, `GET /api/rates/{ccy}`, `PUT|DELETE /api/rates/{ccy}/user`.
+- **Dependencies:** statsmodels 0.15.0 and arch 8.0.0 (used from Q-6).
+
+**Real data (dev DB, 2026-10-25, outside session hours)**
+- **TSE/IFB options:** 1,470 rows → 1,580 contracts stored.
+  - Skipped: 140 contract sides whose underlying (شپنا) is not synced; 1,220 listed in both
+    feed sections.
+- **Quote flags across those contracts:**
+  - no ask 1,023; no bid 551; no trade 1,103;
+  - minimum-price quotes 821; wide spread 257; locked 4;
+  - above the upper bound 4 (placeholder offers, e.g. a put ask of 17,000 on a strike of
+    11,000).
+  - Most contracts are illiquid; only a minority have a two-sided quote.
+- The first run skipped 652 contract sides as "terms mismatch". All were names with a
+  two-digit Solar year (`05/09/11`); that format is now parsed and still cross-checked.
+- **IRR-TBILL:** 15 bills, maturities from 15 days to 2.8 years. Annual effective rates were
+  31.3% (15 days) and 39.7-44.7% beyond, i.e. 27-37% continuously compounded.
+- **USD-CMT:** 7 points dated 2026-10-22, 4.11%-4.96%.
+
+**Tests (executed 2026-10-25)**
+- Backend: 357 passed, 5 skipped, on SQLite and on PostgreSQL (sequential runs); ruff clean.
+- Frontend: not changed in Q-1 (no run needed).
+- New in `tests/test_derivatives_foundation.py` (9 tests):
+  - contract name parsing and term cross-checks;
+  - every quote flag; session hours; status degradation;
+  - sync links, terms, snapshots and deactivation;
+  - point-in-time chains (earlier and later `as_of`);
+  - hand-computed treasury-bill rates with every skip reason;
+  - FRED parsing and conversion;
+  - curve interpolation, extrapolation flags, point-in-time loading, user override not
+    substituted;
+  - the rates API.
+
+**Limitations**
+- Exercise style is from a 2016 secondary source; settlement is unknown. Q-2 valuations of
+  TSE options will be at most `indicative` until the contract specification is verified.
+- TSETMC gives no per-quote timestamp. Snapshots taken outside session hours show the last
+  session and are flagged.
+- Treasury-bill maturities come from instrument names (two names must agree). The face value
+  is the 1,000,000 IRR market convention, not a feed field.
+- USD-CMT uses par yields as zero rates (approximation, labelled). FRED publishes with a lag
+  of about 3 days.
+- Snapshots are taken only when a sync is triggered (no scheduler yet), so the quote history
+  starts now.
+- Pre-existing: `alembic check` reports a naming drift on `forecast_cache`'s unique
+  constraint (from migration 0012); 0014 adds none.
+- `pip-audit`: certifi 2026.7.22 has PYSEC-2026-4320, fixed in 2026.10.19. Not upgraded
+  without approval.
+
+**Next: Q-2, Black-Scholes-Merton core.** Acceptance criteria:
+- BSM price for European calls and puts with a continuous dividend yield. A stable normal CDF
+  (`scipy.special.ndtr`) and explicit handling of T → 0, σ → 0, deep ITM/OTM and invalid
+  inputs (no NaN or inf).
+- Outputs: intrinsic and time value, bounds, assumptions, inputs with provenance, status and
+  model version.
+- Put-call parity checks on model prices and on market quotes, after spreads and costs.
+- Analytic Greeks: delta, gamma, vega, theta and rho, plus vanna, volga, charm, speed, zomma
+  and color. Documented units (vega per 1 vol point, theta per calendar day). Validated
+  against finite differences across moneyness, maturity, volatility, rates and dividends.
+- IV solver: bounds check first, Brent bracket with safeguarded Newton, status, residual and
+  iterations, no IV when no solution exists; IV from bid, ask and mid.
+- Contract-aware model selection: deterministic, rejects BSM for American or
+  futures-underlying contracts, and returns `unavailable` when inputs are missing, stale or
+  inconsistent.
+- Known-value tests (Hull/Haug cases), IV recovery tests, and a real-data run on TSE chains.
+
 ## Next step
 
 All 12 milestones and the technical analyst upgrade are complete. Possible follow-ups:
