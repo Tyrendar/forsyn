@@ -128,10 +128,19 @@ def relative_volume(volume: pd.Series, n: int = 20) -> pd.Series:
 # ---------- trend (TA-2) ----------
 
 
+def _weighted(x: pd.Series, w: np.ndarray) -> pd.Series:
+    """Weighted window average (weights oldest -> newest); NaN when any value is missing."""
+    v = x.to_numpy(dtype="float64")
+    out = np.full(len(v), np.nan)
+    n = len(w)
+    if len(v) >= n:
+        out[n - 1 :] = np.lib.stride_tricks.sliding_window_view(v, n) @ (w / w.sum())
+    return pd.Series(out, index=x.index)
+
+
 def wma(x: pd.Series, n: int) -> pd.Series:
     """Linearly weighted moving average (weights 1..n, newest heaviest)."""
-    w = np.arange(1, n + 1, dtype="float64")
-    return x.rolling(n, min_periods=n).apply(lambda a: np.dot(a, w) / w.sum(), raw=True)
+    return _weighted(x, np.arange(1, n + 1, dtype="float64"))
 
 
 def hma(x: pd.Series, n: int) -> pd.Series:
@@ -181,8 +190,7 @@ def kama(close: pd.Series, n: int = 10, fast: int = 2, slow: int = 30) -> pd.Ser
 def alma(x: pd.Series, n: int = 9, offset: float = 0.85, sigma: float = 6.0) -> pd.Series:
     """Arnaud Legoux MA: Gaussian weights centred at offset*(n-1), width n/sigma."""
     i = np.arange(n, dtype="float64")
-    w = np.exp(-((i - offset * (n - 1)) ** 2) / (2 * (n / sigma) ** 2))
-    return x.rolling(n, min_periods=n).apply(lambda a: np.dot(a, w) / w.sum(), raw=True)
+    return _weighted(x, np.exp(-((i - offset * (n - 1)) ** 2) / (2 * (n / sigma) ** 2)))
 
 
 def slope_pct(x: pd.Series, k: int = 10) -> pd.Series:
@@ -337,7 +345,11 @@ def cci(
 ) -> pd.Series:
     """Lambert's CCI: (typical price - SMA)/(c * mean absolute deviation)."""
     tp = (high + low + close) / 3
-    mad = tp.rolling(n, min_periods=n).apply(lambda a: np.abs(a - a.mean()).mean(), raw=True)
+    v = tp.to_numpy(dtype="float64")
+    mad = pd.Series(np.nan, index=tp.index)
+    if len(v) >= n:
+        win = np.lib.stride_tricks.sliding_window_view(v, n)
+        mad.iloc[n - 1 :] = np.abs(win - win.mean(axis=1, keepdims=True)).mean(axis=1)
     return (tp - sma(tp, n)) / (c * mad.where(mad > 0))
 
 

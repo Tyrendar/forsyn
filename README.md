@@ -219,6 +219,36 @@ level. None is treated as predictive until it has been evaluated (TA-6).
   Indicators that agree are grouped, and their independent families are counted. Breadth
   divergence is unavailable.
 
+**Elliott Wave** (optional, `elliott_enabled`): *candidate* counts from confirmed swings at
+several degrees (the pivot window × 1, 2 and 4).
+- Shapes: impulses, diagonals, wave 5 in progress, zigzags, flats (regular, expanded, running),
+  contracting triangles and W-X-Y combinations.
+- Hard rules are enforced: wave 2 stays beyond the start of wave 1, wave 3 is never the
+  shortest, and wave 4 never overlaps wave 1 except in diagonals. Counts that fail any hard
+  rule are never shown.
+- Guidelines (alternation, extensions, typical retracements, channel) are measured and listed,
+  not required.
+- Each count has its swing points with timestamps, measured Fibonacci ratios, a status and an
+  invalidation level; nesting across degrees is listed.
+- The app never presents a single definitive count. Elliott features are not validated and do
+  not drive decisions.
+
+**Cycles and seasonality:**
+- return autocorrelation with Ljung-Box;
+- the periodogram's dominant period with Fisher's g test, called *stable* only if both halves
+  agree;
+- weekday, month and hour effects that must pass a Bonferroni-corrected, step-wise test and keep
+  their sign in the second half;
+- the post-closure effect;
+- swing and trend durations.
+
+**Relative strength:**
+- the ratio line, relative momentum and leader/laggard label;
+- beta and downside beta, the volatility ratio and correlation change;
+- benchmark confirmation.
+
+Sector/peer comparisons and market breadth are unavailable.
+
 Thresholds (pivots, levels, breakouts, ADX/RSI labels, quality checks) can be overridden with
 `FORSYN_TECHNICAL_CONFIG`. Every report carries a calculation version and a config hash.
 

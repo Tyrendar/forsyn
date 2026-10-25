@@ -309,6 +309,22 @@ export interface Technical {
   volume_profile?: ProfileOut | null;
   tradability?: TradabilityOut | null;
   modules?: ModuleOut[];
+  elliott?: { availability: string; reason?: string; summary?: string; note?: string } | null;
+  cycles?: {
+    autocorrelation: { available: boolean; significant_lags?: number[]; ljung_box_p?: number };
+    cycle: { dominant: { period: number; fisher_p: number } | null; stable: boolean };
+    seasonality: Record<string, { effects: { group: string }[] }>;
+  } | null;
+  relative?: {
+    availability: string;
+    reason?: string;
+    benchmark?: string;
+    leadership?: string;
+    beta?: number | null;
+    downside_beta?: number | null;
+    cross_asset?: string;
+    correlation_last_60?: number;
+  } | null;
   fibonacci?: {
     legs: {
       leg: string;

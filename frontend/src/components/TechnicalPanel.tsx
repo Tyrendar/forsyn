@@ -213,6 +213,7 @@ const PATTERN_MODULES: Record<string, string> = {
   candles: "Candlestick patterns (recent bars)",
   divergence: "Divergence (confirmed pivot pairs)",
   gaps: "Gaps (type is a hypothesis)",
+  elliott: "Elliott Wave candidates (not validated; no definitive count)",
 };
 const STATUS_TONE: Record<string, string> = {
   confirmed: "text-ok",
@@ -237,7 +238,8 @@ function PatternModules({ modules }: { modules: ModuleOut[] }) {
                 .slice(0, 6)
                 .map((f) => (
                 <li key={`${f.name}${f.detected_at}`} title={f.invalidation ?? undefined}>
-                  <span className={f.direction === "bullish" ? "text-ok" : f.direction === "bearish" ? "text-bad" : ""}>
+                  <span className={m.module === "elliott" ? "" /* direction = implied next move; name says the wave */
+                    : f.direction === "bullish" ? "text-ok" : f.direction === "bearish" ? "text-bad" : ""}>
                     {f.name}
                   </span>{" "}
                   <span className={STATUS_TONE[f.status] ?? "text-muted-foreground"}>{f.status}</span>{" "}
@@ -273,6 +275,48 @@ function FibBox({ fib, px }: { fib: NonNullable<Technical["fibonacci"]>; px: (x:
           );
         })}
       </ul>
+    </div>
+  );
+}
+
+function AdvancedBox({ t }: { t: Technical }) {
+  const c = t.cycles;
+  const rel = t.relative;
+  const effects = c
+    ? Object.entries(c.seasonality).flatMap(([k, v]) => v.effects.map((e) => `${k} ${e.group}`))
+    : [];
+  return (
+    <div className="grid gap-4 text-sm sm:grid-cols-3">
+      <div>
+        <div className="text-xs text-muted-foreground">Elliott Wave</div>
+        <div className="text-xs">
+          {t.elliott?.availability === "available" ? t.elliott.summary : `${t.elliott?.availability}: ${t.elliott?.reason}`}
+        </div>
+      </div>
+      {c && (
+        <div>
+          <div className="text-xs text-muted-foreground">Cycles and seasonality (past only)</div>
+          <div className="num text-xs">
+            autocorrelation lags: {c.autocorrelation.significant_lags?.join(", ") || "none significant"}
+            {" · "}
+            {c.cycle.dominant
+              ? `period ${fmtNum(c.cycle.dominant.period)} bars (${c.cycle.stable ? "stable" : "not stable out of sample"})`
+              : "no dominant period"}
+            {" · "}seasonal effects: {effects.length ? effects.join(", ") : "none surviving"}
+          </div>
+        </div>
+      )}
+      {rel && (
+        <div>
+          <div className="text-xs text-muted-foreground">Relative strength</div>
+          <div className="num text-xs">
+            {rel.availability === "available"
+              ? `${rel.leadership} vs ${rel.benchmark} · beta ${fmtNum(rel.beta)} · downside beta ${fmtNum(rel.downside_beta)} · ${rel.cross_asset}`
+              : `${rel.availability}: ${rel.reason}`}
+          </div>
+          <div className="text-xs text-muted-foreground">market breadth: unavailable</div>
+        </div>
+      )}
     </div>
   );
 }
@@ -439,6 +483,8 @@ export function TechnicalPanel({ t, mtf, scale }: { t: Technical; mtf?: Mtf; sca
           {t.modules && <PatternModules modules={t.modules} />}
 
           {t.fibonacci && <FibBox fib={t.fibonacci} px={px} />}
+
+          {(t.elliott || t.cycles || t.relative) && <AdvancedBox t={t} />}
 
           {t.indicator_library && t.indicator_library.length > 0 && (
             <details className="text-xs">

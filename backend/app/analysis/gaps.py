@@ -52,13 +52,11 @@ def gap_events(df: pd.DataFrame, cfg: TechnicalConfig, missing: dict, tz: str,
         else:
             days = (local[t].date() - local[t - 1].date()).days
             context = "weekend/holiday" if days > 1 else "next session"
-        filled_at, partial = None, False
-        for j in range(t, len(c)):
-            if (lo[j] <= c[t - 1]) if up else (h[j] >= c[t - 1]):
-                filled_at = j
-                break
-            if (lo[j] < o[t]) if up else (h[j] > o[t]):
-                partial = True
+        fill = (lo[t:] <= c[t - 1]) if up else (h[t:] >= c[t - 1])
+        into = (lo[t:] < o[t]) if up else (h[t:] > o[t])
+        hit = np.flatnonzero(fill)
+        filled_at = t + int(hit[0]) if len(hit) else None
+        partial = bool(into[: hit[0] if len(hit) else len(into)].any())
         sign = 1 if up else -1
         prior = c[t - 1] - c[t - 21] if t >= 21 else np.nan
         if np.isfinite(hi20[t]) and (o[t] > hi20[t] if up else o[t] < lo20[t]):

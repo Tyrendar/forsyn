@@ -13,7 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.config import get_settings
 
-CALC_VERSION = "ta-4.0"  # bump when a calculation or rule changes meaning
+CALC_VERSION = "ta-5.0"  # bump when a calculation or rule changes meaning
 
 
 class TechnicalConfig(BaseModel):
@@ -88,6 +88,13 @@ class TechnicalConfig(BaseModel):
     divergence_min_bars: int = Field(5, ge=2, le=200)
     divergence_max_bars: int = Field(60, ge=5, le=1000)
     gap_hold_bars: int = Field(5, ge=1, le=100, description="bars without fill = held")
+    # Elliott Wave (optional; candidates only, never a definitive count)
+    elliott_enabled: bool = True
+    elliott_degrees: tuple[int, ...] = Field((1, 2, 4), description="pivot_k multipliers")
+    elliott_max_counts: int = Field(4, ge=1, le=20, description="alternatives kept per kind")
+    # Cycles and seasonality
+    cycle_min_period: int = Field(5, ge=2, le=200)
+    seasonality_alpha: float = Field(0.05, gt=0, lt=0.5, description="before Bonferroni")
 
     @model_validator(mode="after")
     def _ordered(self) -> "TechnicalConfig":
@@ -97,6 +104,8 @@ class TechnicalConfig(BaseModel):
             raise ValueError("er_noise must be below er_trend")
         if self.compress_pct >= self.expand_pct:
             raise ValueError("compress_pct must be below expand_pct")
+        if not self.elliott_degrees or any(d < 1 for d in self.elliott_degrees):
+            raise ValueError("elliott_degrees must be positive multipliers")
         return self
 
     def digest(self) -> str:

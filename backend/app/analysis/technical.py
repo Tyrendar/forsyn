@@ -13,14 +13,17 @@ from app.analysis import structure as st
 from app.analysis.candles import candle_findings
 from app.analysis.chart_patterns import chart_patterns
 from app.analysis.config import TechnicalConfig, current
+from app.analysis.cycles import cycle_report
 from app.analysis.data_quality import assess
 from app.analysis.divergence import divergence_findings
+from app.analysis.elliott import elliott_report
 from app.analysis.fibonacci import fib_report
 from app.analysis.findings import Finding, ModuleResult, Point, iso, plain
 from app.analysis.gaps import gap_report
 from app.analysis.markets import rules_for
 from app.analysis.profile import profile_levels, profile_report
 from app.analysis.regime import regime
+from app.analysis.relative import relative_report
 from app.analysis.resample import resample
 from app.analysis.swings import structure
 from app.analysis.tradability import tradability
@@ -87,12 +90,12 @@ def annualization(ls: LoadedSeries, df: pd.DataFrame) -> float | None:
 
 
 def breakout_findings(
-    df: pd.DataFrame, tf: str, cfg: TechnicalConfig, quality: str
+    df: pd.DataFrame, tf: str, cfg: TechnicalConfig, quality: str, events: list | None = None
 ) -> list[Finding]:
     n, k = cfg.breakout_n, cfg.breakout_confirm
     pos = {t: i for i, t in enumerate(df.index)}
     out = []
-    for b in st.breakouts(df, n, k):
+    for b in events if events is not None else st.breakouts(df, n, k):
         up = b.direction == "up"
         i = pos[b.ts]
         out.append(Finding(
@@ -247,7 +250,8 @@ def technical_report(
                 "liquidity": None, "overlays": {}, "modules": [], "indicator_library": [],
                 "structure": None, "zones": [], "regime": None, "vwap": None,
                 "volume_profile": None, "tradability": None, "fibonacci": None,
-                "gaps": None, "candle_counts": {}}  # fmt: skip
+                "gaps": None, "candle_counts": {}, "elliott": None,
+                "cycles": None, "relative": None}  # fmt: skip
 
     h, lo, c, v = df["high"], df["low"], df["close"], df["volume"]
     s20, s50, s200 = ind.sma(c, 20), ind.sma(c, 50), ind.sma(c, 200)
@@ -365,6 +369,10 @@ def technical_report(
                       dq.state)  # fmt: skip
     bench_close = bench_df["close"] if bench_df is not None else None
     divs = divergence_findings(df, raw_swings, cfg, atr_last, tf.value, dq.state, bench_close)
+    ew, ew_findings = elliott_report(df, cfg, tf.value, dq.state)
+    brk_events = st.breakouts(df, cfg.breakout_n, cfg.breakout_confirm)
+    cyc = cycle_report(df, cfg, rules, tf.value, seq)
+    rel = relative_report(df, bench_df, bench_info)
 
     def module(name: str, block: dict) -> ModuleResult:
         ok = block.get("availability") == "available"
@@ -372,7 +380,8 @@ def technical_report(
                             block.pop("findings", []))  # fmt: skip
 
     modules = [
-        ModuleResult("breakout", "available", None, breakout_findings(df, tf.value, cfg, dq.state)),
+        ModuleResult("breakout", "available", None,
+                     breakout_findings(df, tf.value, cfg, dq.state, brk_events)),
         ModuleResult("structure", "available", None, struct.pop("findings")),
         ModuleResult("regime", "available", None, reg.pop("findings")),
         module("vwap", vw),
@@ -382,6 +391,12 @@ def technical_report(
                      chart_patterns(df, seq, cfg, atr_last, tf.value, dq.state)),
         ModuleResult("gaps", "available", None, gaps.pop("findings")),
         ModuleResult("divergence", "available", None, divs),
+        ModuleResult("elliott", ew["availability"], ew.get("reason"), ew_findings),
+        ModuleResult("cycles", "available", None),
+        ModuleResult("relative_strength", rel["availability"], rel.get("reason")),
+        ModuleResult("breadth", "unavailable", "market coverage is incomplete: the full universe "
+                     "is not synced (approved default), so breadth and breadth divergence are "
+                     "not computed"),
         ModuleResult("order_flow", "unavailable", "no trade or order-book data from current "
                      "sources (OHLCV only): spread, depth, imbalance, microprice, trade "
                      "classification, cumulative delta and price impact are not computed"),
@@ -415,7 +430,7 @@ def technical_report(
                 df, atr_last, cfg.pivot_k, cfg.level_lookback, cfg.level_tol_atr, cfg.max_levels
             )
         ],
-        "breakouts": [dump(b) for b in st.breakouts(df, cfg.breakout_n, cfg.breakout_confirm)],
+        "breakouts": [dump(b) for b in brk_events],
         "modules": [m.to_dict() for m in modules],
         "indicator_library": indicator_library(df),
         "structure": struct,
@@ -423,6 +438,9 @@ def technical_report(
         "fibonacci": fib_report(seq, raw_swings, df, zs, atr_last, cfg),
         "gaps": plain(gaps),
         "candle_counts": candle_counts,
+        "elliott": ew,
+        "cycles": plain(cyc),
+        "relative": rel,
         "regime": reg,
         "vwap": vw,
         "volume_profile": vp,

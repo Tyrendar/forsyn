@@ -428,15 +428,16 @@ def _volume_items(pack: EvidencePack, r: dict, tf: str, src: str, at) -> None:
     vw = r["vwap"]
     if vw["availability"] == "available":
         parts = []
-        for ln in vw["lines"]:
-            if not ln["available"]:
-                continue
-            ev = "; ".join(f"{e['event']} {e['ts'][:10]}" for e in ln["events"])
+        lines = [ln for ln in vw["lines"] if ln["available"]][:3]  # bounded for the LLM
+        for n, ln in enumerate(lines):
+            ev = "; ".join(f"{e['event']} {e['ts'][:10]}" for e in ln["events"][-1:])
             known = f", known from {ln['known_from'][:10]}" if ln["known_from"] else ""
+            band = (f"; +-1sd {_f(ln['bands']['-1sd'], 6)}-{_f(ln['bands']['+1sd'], 6)}"
+                    if n == 0 else "")  # fmt: skip
             parts.append(
                 f"{ln['anchor']} VWAP {_f(ln['vwap'], 6)} ({ln['position']}, "
-                f"{_f(ln['close_vs_vwap_atr'], 2)} ATR; +-1sd {_f(ln['bands']['-1sd'], 6)}-"
-                f"{_f(ln['bands']['+1sd'], 6)}{known})" + (f" events: {ev}" if ev else "")
+                f"{_f(ln['close_vs_vwap_atr'], 2)} ATR{band}{known})"
+                + (f" last event: {ev}" if ev else "")
             )
         pack.add("T", f"[{tf}] VWAP ({vw['price_basis']}): " + "; ".join(parts), src, at)
     else:
@@ -505,7 +506,7 @@ def _pattern_items(pack: EvidencePack, r: dict, tf: str, src: str, at) -> None:
     """Chart/candle patterns, divergence, gaps and Fibonacci confluence (primary timeframe).
     Pattern names are rule detections, not proof of predictive value (validated in TA-6)."""
     mods = {m["module"]: m["findings"] for m in r["modules"]}
-    charts = [f for f in mods.get("chart_patterns", []) if f["status"] != "failed"][:3]
+    charts = [f for f in mods.get("chart_patterns", []) if f["status"] != "failed"][:2]
     if charts:
         pack.add("T", f"[{tf}] chart patterns (rule detections from confirmed swings, "
                  "alternatives kept, predictive value not validated): "
@@ -547,6 +548,63 @@ def _pattern_items(pack: EvidencePack, r: dict, tf: str, src: str, at) -> None:
                  f"{_f(leg['to']['price'], 6)} (confirmed swings), levels with zone confluence "
                  f"only: {lv_txt}", src, at)  # fmt: skip
     pack.missing.append("Breadth divergence: unavailable (no market breadth data).")
+
+
+def _advanced_items(pack: EvidencePack, r: dict, tf: str, src: str, at) -> None:
+    """Elliott candidates, cycles/seasonality and relative strength (primary timeframe)."""
+    mods = {m["module"]: m for m in r["modules"]}
+    ew = r.get("elliott") or {}
+    if ew.get("availability") == "available":
+        live = [f for f in mods["elliott"]["findings"] if f["status"] != "failed"][:1]
+        txt = " | ".join(
+            f"{_finding_text(f)}; guidelines met {f['details']['guidelines_met']} (degree "
+            f"{f['details']['degree']})" for f in live
+        )  # fmt: skip
+        pack.add(
+            "T",
+            f"[{tf}] Elliott Wave (candidate counts from confirmed swings, NOT "
+            f"validated): {ew['summary']}" + (f"; latest: {txt}" if txt else ""),
+            src,
+            at,
+        )
+    else:
+        pack.missing.append(f"{tf}: Elliott Wave {ew.get('availability')}: {ew.get('reason')}")
+    c = r.get("cycles") or {}
+    if c:
+        ac = c["autocorrelation"]
+        cy = c["cycle"]
+        eff = [f"{name} {e['group']}" for name, sg in c["seasonality"].items()
+               for e in sg["effects"]]  # fmt: skip
+        dom = cy["dominant"]
+        parts = [
+            (f"return autocorrelation: significant lags {ac['significant_lags'] or 'none'} "
+             f"(Ljung-Box p {_f(ac['ljung_box_p'], 2)})") if ac.get("available")
+            else "autocorrelation: too few returns",
+            (f"dominant period {_f(dom['period'], 3)} bars "
+             f"({'stable in both halves' if cy['stable'] else 'NOT stable out of sample'})")
+            if dom else "no dominant period",
+            "seasonal effects surviving Bonferroni and the second half: "
+            + (", ".join(eff) if eff else "none"),
+        ]  # fmt: skip
+        legs = c["durations"]["swing_legs"]
+        if legs.get("up") and legs.get("down"):
+            parts.append(f"median swing leg {_f(legs['up']['median'], 3)} bars up / "
+                         f"{_f(legs['down']['median'], 3)} down")  # fmt: skip
+        pack.add("T", f"[{tf}] cycles and seasonality (describe the past): " + "; ".join(parts),
+                 src, at)  # fmt: skip
+    rel = r.get("relative") or {}
+    if rel.get("availability") == "available":
+        m = rel["relative_momentum_pct"]
+        pack.add("T", f"[{tf}] relative strength vs {rel['benchmark']}: {rel['leadership']} "
+                 f"(ratio {rel['ratio_vs_sma50']} its 50-bar average; 20/60/120-bar "
+                 f"{_f(m['20'], 3)}% / {_f(m['60'], 3)}% / {_f(m['120'], 3)}%); beta "
+                 f"{_f(rel['beta'], 3)}, downside beta {_f(rel['downside_beta'], 3)}, "
+                 f"volatility ratio {_f(rel['vol_ratio_60'], 3)}; correlation 60 bars "
+                 f"{_f(rel['correlation_last_60'], 2)} vs {_f(rel['correlation_prior'], 2)} before "
+                 f"(p {_f(rel['correlation_change_p'], 2)}); benchmark trend "
+                 f"{rel['benchmark_trend']} ({rel['cross_asset']})", src, at)  # fmt: skip
+    pack.missing.append("Market breadth and sector/peer comparison: unavailable (no full-universe "
+                        "or sector data).")  # fmt: skip
 
 
 def technical_pack(session: Session, inst: Instrument) -> EvidencePack:
@@ -611,6 +669,7 @@ def technical_pack(session: Session, inst: Instrument) -> EvidencePack:
         if tf == tfs[0]:
             _volume_items(pack, r, tf.value, src, at)
             _pattern_items(pack, r, tf.value, src, at)
+            _advanced_items(pack, r, tf.value, src, at)
         atr, close = r["volatility"]["atr14"], r["last_close"]
         if atr and close:
             refs = ", ".join(
@@ -631,7 +690,8 @@ def technical_pack(session: Session, inst: Instrument) -> EvidencePack:
                 at,
             )
         rs = r["relative_strength"]
-        if rs and rs.get("benchmark"):
+        richer = tf == tfs[0] and (r.get("relative") or {}).get("availability") == "available"
+        if rs and rs.get("benchmark") and not richer:  # the relative item covers it
             ex = ", ".join(
                 f"{w} bars {v:+.1f}pp" for w, v in rs["excess_return_pct"].items() if v is not None
             )

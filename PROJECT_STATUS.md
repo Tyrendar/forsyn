@@ -1582,6 +1582,109 @@ unavailable.
 - breadth unavailable;
 - no-look-ahead tests.
 
+### TA-5: Elliott Wave and advanced analysis (2026-10-24)
+
+**Built**
+- `elliott.py`, a dedicated optional module (`elliott_enabled`, `elliott_degrees` = (1, 2, 4) ×
+  pivot k, `elliott_max_counts`):
+  - candidates built from confirmed swings per degree;
+  - complete impulses and diagonals (contracting/expanding, the only overlap exception);
+  - wave 5 in progress, for every 5-swing window, with invalidation in wave 1 territory and a
+    wave-5 cap when wave 3 is shorter than wave 1;
+  - zigzags; regular, expanded and running flats (with documented implementation bounds: B ≤
+    138.2% A, C ≤ 261.8% A); contracting triangles; W-X-Y.
+  - Hard rules are enforced: counts failing them are discarded, never shown.
+  - Guidelines are measured ("guidelines met n of m", not a probability), and the actual
+    Fibonacci ratios are recorded.
+  - Status comes from later closes; invalidation levels are explicit; nesting across degrees is
+    listed.
+  - The summary never presents a definitive count. Findings are `interpretation`, and the
+    direction field is the implied next move (stated in details).
+- `cycles.py`:
+  - autocorrelation (lags 1-10, band, Ljung-Box);
+  - periodogram dominant period with Fisher's g, *stable* only if significant and in agreement
+    in both halves;
+  - Hilbert phase only for stable cycles, labelled retrospective (zero-phase filter);
+  - weekday/month/hour seasonality: step-wise Welch tests with Bonferroni, and the effect must
+    keep its sign in the second half;
+  - post-closure effect for session markets; expiry effects unavailable;
+  - swing-leg and trend-label run durations.
+- `relative.py`: ratio line on common dates, relative momentum 20/60/120, leader/laggard rule,
+  beta and downside beta, volatility ratio, correlation change (Fisher z), benchmark-trend
+  confirmation. Sector/peers unavailable.
+- Modules `elliott`, `cycles`, `relative_strength` and an explicit `breadth: unavailable`.
+- Evidence (primary timeframe): the Elliott summary with one latest viable count, a
+  cycles/seasonality line, and a relative-strength line that replaces the old excess-return
+  line on that timeframe.
+  - To keep the slow-LLM size guard (< 14,000 chars for one timeframe), VWAP lines are capped
+    at 3 and chart patterns at 2 in the pack.
+- UI: Elliott candidates list (uncoloured: the direction is an implication, not the wave), and
+  a box with the Elliott summary, cycles and relative strength.
+- Speed: breakouts computed once; vectorized gap fill search, WMA/ALMA and CCI.
+- `CALC_VERSION` is now `ta-5.0`.
+
+**Real data (dev DB)**
+- Foolad:
+  - 14 viable Elliott candidates across 3 degrees, with no definitive count;
+  - strongly significant return autocorrelation at lags 1-6 (Ljung-Box p ≈ 6e-33), consistent
+    with price-limit dynamics;
+  - the 202-bar period is not stable out of sample;
+  - no seasonal effect survives.
+- AAPL vs SPY: leader, beta 0.62, but the stored series show a 60-day correlation of −0.01 (vs
+  0.41 before). That is unusually low for AAPL/SPY. The calculation and date alignment were
+  checked; the stored Yahoo data was not verified against another source.
+- Fixed after testing:
+  - "expanded flats" with B = 7.7×A (bounds added);
+  - wave-5 counts vanishing once new swings formed (now every window);
+  - one real weekday effect making all other weekdays "significant" (step-wise testing).
+
+**Tests (executed 2026-10-24)**
+- Backend: 334 passed, 5 skipped, on both SQLite and PostgreSQL (sequential runs).
+- New in `tests/test_ta_advanced.py` (14 tests):
+  - a clean impulse with rules and measured guidelines;
+  - three hard-rule violations never reported;
+  - overlap allowed only as a diagonal;
+  - wave-5 invalidation in wave 1 territory;
+  - zigzag, expanded and running flat, and absurd proportions rejected;
+  - triangle; disabled module; config validation;
+  - no definitive count when several are viable; Elliott no-look-ahead;
+  - AR(1) vs white-noise autocorrelation;
+  - known 20-bar period found and stable vs noise not stable;
+  - a planted Monday effect found alone, and rejected when its sign flips;
+  - beta 1.5 recovered with downside beta and leadership;
+  - report, evidence and breadth unavailability across 10 synthetic markets.
+- Frontend: 39 passed (1 new); `tsc` clean; ruff clean.
+- Checked in the browser on Foolad.
+- Timing, measured with the preview server running:
+
+  | | Bars | Report | Evidence pack |
+  |---|---|---|---|
+  | Foolad | 4,249 | 1.3-1.9 s | 1.1 s |
+  | BTC | 1,000 | 0.4-0.5 s | 1.3 s |
+  | AAPL | 11,554 | 2.1-2.2 s | 2.8 s |
+
+**Limitations**
+- Elliott counts are rule-generated candidates on swing geometry only; sub-wave structure (5-3-5
+  etc.) is not verified inside each wave.
+- Long histories are slower: AAPL (11,554 bars) takes about 2.1-2.2 s per report. A performance
+  pass is part of TA-7.
+- Breadth, sector/peer analysis and expiry effects remain unavailable for lack of data.
+
+**Next: TA-6, setups and validation.** Acceptance criteria:
+- candidate setups (breakout/breakdown, retest, mean reversion, trend pullback/continuation, new
+  high/low, RS leadership, level reclaim, volatility expansion), each with entry conditions,
+  trigger, maximum deviation, structural invalidation, ATR reference levels, targets,
+  reward-to-risk, holding horizon, supporting and contradicting evidence, liquidity, gap, halt
+  and limit exposure, expiry and data quality; no fills and no account sizing (the risk engine
+  decides);
+- an event-study evaluation per signal family:
+  - next-bar entry, costs and spread assumptions, market execution limits, benchmark;
+  - walk-forward out-of-sample; Wilson/bootstrap CIs; multiple-testing control;
+  - MFE/MAE; results by regime;
+  - a demonstrated/weak/none label;
+- a confluence layer counting agreement by independent family;
+- look-ahead and survivorship checks.
+
 ## Next step
 
 All 12 milestones are complete. Possible follow-ups:

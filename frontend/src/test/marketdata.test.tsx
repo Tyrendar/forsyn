@@ -437,6 +437,34 @@ describe("Technical analysis panel", () => {
     expect(screen.queryByText(/r0.5 1.5/)).not.toBeInTheDocument(); // no confluence: not listed
   });
 
+  it("shows Elliott summary, cycle stability, relative strength and unavailable breadth", async () => {
+    const t: Technical = {
+      ...technical,
+      elliott: { availability: "available", summary: "3 viable candidate counts across degrees: no single definitive count" },
+      cycles: {
+        autocorrelation: { available: true, significant_lags: [1, 2], ljung_box_p: 0.01 },
+        cycle: { dominant: { period: 21.5, fisher_p: 0.4 }, stable: false },
+        seasonality: { weekday: { effects: [] }, month: { effects: [{ group: "March" }] } },
+      },
+      relative: { availability: "available", benchmark: "SPY", leadership: "laggard", beta: 1.2,
+                  downside_beta: 1.4, cross_asset: "does not confirm" },
+    };
+    mockFetch((url) => {
+      if (url.startsWith("/api/health")) return [200, healthy];
+      if (url.endsWith("/capabilities")) return [200, cryptoCaps];
+      if (url.includes("/analysis/technical")) return [200, t];
+      if (url.includes("/analysis/mtf")) return [200, mtf];
+      if (url.includes("/bars")) return [200, series()];
+      if (url.startsWith("/api/instruments/7")) return [200, inst];
+      return [404, { detail: "Not found" }];
+    });
+    renderWithProviders(<App />, "/instruments/7");
+    expect(await screen.findByText(/no single definitive count/)).toBeInTheDocument();
+    expect(screen.getByText(/lags: 1, 2 · period 21.5 bars \(not stable out of sample\) · seasonal effects: month March/)).toBeInTheDocument();
+    expect(screen.getByText(/laggard vs SPY · beta 1.2 · downside beta 1.4 · does not confirm/)).toBeInTheDocument();
+    expect(screen.getByText("market breadth: unavailable")).toBeInTheDocument();
+  });
+
   it("contains a malformed analysis response instead of crashing the page", async () => {
     mockFetch((url) => {
       if (url.startsWith("/api/health")) return [200, healthy];
