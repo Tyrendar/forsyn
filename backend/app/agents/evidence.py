@@ -360,6 +360,85 @@ def _perp_items(session: Session, pack: EvidencePack, inst: Instrument) -> None:
     pack.add("Q", text + " Past funding is not a forecast.", "calc:funding", f["last"]["ts"])
 
 
+_TS_CACHE: dict[tuple, dict] = {}
+
+
+def _timeseries_items(pack: EvidencePack, df, inst: Instrument, at) -> None:
+    """Stationarity, breaks and ARIMA vs random walk (cached per instrument and last bar)."""
+    from app.analysis.markets import rules_for
+    from app.quant import timeseries as ts
+
+    key = (inst.id, str(df.index[-1]), len(df))
+    limits = rules_for(inst).price_limits.startswith("daily price limits")
+    if key not in _TS_CACHE:
+        close, _ = ts.clean_close(df, limits)
+        _TS_CACHE.clear()  # one instrument at a time is enough
+        _TS_CACHE[key] = ts.report(close)
+    r = _TS_CACHE[key]
+    if not r["available"]:
+        pack.missing.append(f"Time-series diagnostics: {r['reason']}.")
+        return
+    st, br, a = r["stationarity"], r["breaks"], r["arima"]
+    lp, lr = st["log_price"], st["log_returns"]
+    reg = br["variance_regimes"]
+    k = lp["kpss"]
+    kp = (
+        (("<= " if k["p"] <= 0.01 else ">= ") + _f(k["p"], 2))
+        if k["p_at_table_bound"]
+        else (_f(k["p"], 3))
+    )
+    clean = ", data breaks excluded" if limits else ""
+    text = (f"Time-series diagnostics ({r['n']} closes{clean}): log price "
+            f"{lp['verdict']} (ADF p {_f(lp['adf']['p'], 3)}, KPSS p {kp}); "
+            f"returns {lr['verdict']}; mean stable by CUSUM (p {_f(br['cusum_mean']['p'], 2)}); "
+            f"{len(reg)} variance regime(s), latest from {reg[-1]['start'][:10]} with daily sd "
+            f"{_pct(reg[-1]['sd'])}.")  # fmt: skip
+    if a.get("available"):
+        d = a["direction"]
+        dirn = (f"direction {d['hits']}/{d['n']} (p {_f(d['p'], 3)})" if d["informative"]
+                else "constant forecast (direction not informative)")  # fmt: skip
+        text += (f" ARIMA({a['order'][0]},0,{a['order'][2]}) vs random walk over the last "
+                 f"{a['oos']} returns: out-of-sample R2 {_pct(a['r2_oos'])}, DM p "
+                 f"{_f(a['dm_vs_random_walk']['p'], 3)}, {dirn}; gross of trading "
+                 "costs.")  # fmt: skip
+    pack.add("Q", text, "calc:timeseries", at)
+
+
+def _paper_book_items(session: Session, pack: EvidencePack, inst: Instrument) -> None:
+    """Risk of the open paper book in this instrument's currency, if there is one."""
+    from app.models import PaperPosition
+    from app.portfolio import holdings
+    from app.portfolio.data import PortfolioError
+
+    ccy = (inst.quote_currency or "").upper()
+    rows = list(session.scalars(select(PaperPosition).where(
+        PaperPosition.status.in_(("pending", "open")), PaperPosition.currency == ccy)))  # fmt: skip
+    if not rows:
+        return
+    sign = {"long": 1, "short": -1}
+    book = [{"instrument_id": p.instrument_id, "qty": sign[p.direction] * p.quantity}
+            for p in rows]  # fmt: skip
+    try:
+        r = holdings.analyze(session, book, ccy)
+    except PortfolioError as exc:
+        pack.missing.append(f"Paper book risk: {exc}.")
+        return
+    sc, top = r["scenarios"], r["concentration"][0]
+    mine = next((c for c in r["concentration"] if c["factor"] == inst.symbol), None)
+    text = (f"Paper book ({len(rows)} open/pending positions in {ccy}): value "
+            f"{_f(r['total_value'], 6)}; largest name {top['factor']} "
+            f"{_pct(top['share_of_gross'])} of exposure")  # fmt: skip
+    if mine and mine is not top:
+        text += f"; this instrument {_pct(mine['share_of_gross'])}"
+    if sc["available"]:
+        per = "week" if sc["frequency"] == "weekly" else "day"
+        text += (f"; 99% one-{per} VaR {_f(sc['var'], 6)} and ES {_f(sc['es'], 6)} {ccy} "
+                 f"(historical full repricing, {sc['periods']} periods).")  # fmt: skip
+    else:
+        text += f"; VaR unavailable ({sc['reason']})."
+    pack.add("Q", text, "calc:paperbook", datetime.now(UTC).isoformat())
+
+
 def _cross_refs(inst: Instrument) -> list[tuple[str, list[str], tuple[str, ...]]]:
     """Per-market reference series: (label, venue codes, candidate external ids in order of
     preference; the first with stored daily bars is used). Driven by venue/instrument metadata."""
@@ -988,6 +1067,8 @@ def quant_pack(session: Session, inst: Instrument) -> EvidencePack:
             at,
         )
     _vol_items(pack, df, ppy, at, inst)
+    _timeseries_items(pack, df, inst, at)
+    _paper_book_items(session, pack, inst)
     costs, cost_note = cost_preset(inst)
     cons, _ = constraints_for(inst)
     pack.notes.append(f"Backtest costs are assumptions: {cost_note}")

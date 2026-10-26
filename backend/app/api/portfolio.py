@@ -2,7 +2,6 @@
 
 from typing import Any, Literal
 
-import numpy as np
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy import select
@@ -14,8 +13,6 @@ from app.models import Instrument, PaperPosition
 from app.portfolio import construct as C
 from app.portfolio import data as D
 from app.portfolio import holdings as H
-from app.portfolio import risk as K
-from app.quant.presets import cost_preset
 
 router = APIRouter(tags=["portfolio"])
 DEFAULTS = {"daily": (252, 21), "weekly": (104, 4)}  # estimation window, rebalance (periods)
@@ -44,77 +41,22 @@ def _instruments(session, ids: list[int]) -> list[Instrument]:
     return out
 
 
-def _var_es(x, level: float, method: str) -> dict:
-    try:
-        v, e = K.var_es(x, level, method)
-    except ValueError as exc:
-        return {"available": False, "reason": str(exc)}
-    return {"available": True, "var": v, "es": e}
-
-
-def _risk(r, ppy: float, level: float, window: int) -> dict:
-    x = r.to_numpy()
-    return {
-        "var_es": {m: _var_es(x, level, m) for m in K.VAR_METHODS},
-        "backtests": {
-            m: K.backtest(r, level, m, window) for m in ("historical", "filtered_historical")
-        },  # fmt: skip
-        "worst": K.worst_windows(r),
-    }
-
-
 @router.post("/portfolio/construct", response_model=dict[str, Any])
 def construct(body: ConstructIn, session: SessionDep) -> dict:
     """Weights by each method on the full sample, and their out-of-sample comparison with
-    rebalancing costs, VaR/ES (with backtests) and stress windows."""
+    rebalancing costs, VaR/ES (with backtests) and stress windows. Stored as an experiment."""
+    from app import experiments as X
+    from app.api.quant import code_version
+
     bad = [m for m in body.methods if m not in C.METHODS]
     if bad or not body.methods:
         raise HTTPException(422, f"methods must be among {C.METHODS}")
-    insts = _instruments(session, body.instrument_ids)
+    _instruments(session, body.instrument_ids)  # 404 for unknown ids
     try:
-        a = D.aligned(session, insts, body.base_currency, body.frequency)
-    except D.PortfolioError as exc:
+        exp = X.run(session, "portfolio", body.model_dump(), code_version())
+    except X.ExperimentError as exc:
         raise HTTPException(422, str(exc)) from exc
-    R, labels = a.returns, [x["symbol"] for x in a.assets]
-    window, rebalance = DEFAULTS[a.frequency]
-    window = body.window or min(window, len(R) // 2)  # leave at least half for testing
-    rebalance = body.rebalance or rebalance
-    presets = [cost_preset(i)[0] for i in insts]
-    costs = np.array([c.per_side for c in presets])
-    sell = np.array([c.sell_extra_bps / 1e4 for c in presets])
-    full = {}
-    for m in body.methods:
-        try:
-            w, diag = C.weights(m, R.to_numpy(), body.max_weight, body.risk_aversion)
-        except C.ConstructionError as exc:
-            full[m] = {"available": False, "reason": str(exc)}
-            continue
-        port = R @ w
-        full[m] = {"available": True, "weights": dict(zip(labels, w.tolist(), strict=True)),
-                   "risk_contributions": dict(zip(labels, C.risk_contributions(
-                       w, diag["cov"]).tolist(), strict=True)),
-                   "shrinkage": diag["shrinkage"], "volatility": float(port.std() * np.sqrt(a.ppy)),
-                   "episodes": K.episodes(R, w, labels)}  # fmt: skip
-    try:
-        oos = C.backtest(R, a.ppy, body.methods, window, rebalance, costs, sell, body.max_weight,
-                         body.risk_aversion)  # fmt: skip
-    except C.ConstructionError as exc:
-        oos = {"available": False, "reason": str(exc)}
-    else:
-        for m in oos["methods"].values():
-            if m.get("available"):
-                r = m.pop("returns")
-                m["risk"] = _risk(r, a.ppy, body.level, min(250 if a.frequency == "daily" else 104,
-                                                            len(r) // 2))  # fmt: skip
-    return plain({
-        "base_currency": a.base, "frequency": a.frequency, "periods_per_year": a.ppy,
-        "periods": len(R), "first": R.index[0].isoformat(), "last": R.index[-1].isoformat(),
-        "assets": a.assets, "costs_per_side": dict(zip(labels, costs.tolist(), strict=True)),
-        "full_sample": full, "out_of_sample": oos, "level": body.level,
-        "notes": [*a.notes,
-                  "Full-sample weights use all data (in-sample); compare methods out of sample.",
-                  "Past returns, volatilities and correlations are estimates, not forecasts."],
-    })  # fmt: skip
+    return exp.result | {"experiment_id": exp.id}
 
 
 class Position(BaseModel):

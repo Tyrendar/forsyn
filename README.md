@@ -336,7 +336,8 @@ parameters are fixed in advance and never fitted to the data being evaluated.
 The quantitative engine is being extended to derivatives in milestones (see
 [PROJECT_STATUS.md](PROJECT_STATUS.md)). Q-1 added the inputs, Q-2 the pricing core, Q-3
 volatility analytics, Q-4 alternative pricing models, Q-5 option strategies, Q-6 volatility
-forecasting and perpetual funding, Q-7 portfolio construction and risk.
+forecasting and perpetual funding, Q-7 portfolio construction and risk, Q-8 statistics and
+experiment tracking. The final feature matrix is in PROJECT_STATUS.md.
 
 - **TSE/IFB options:** `POST /api/derivatives/tse/sync` stores option contracts from TSETMC's
   option market watch. Each is linked to its underlying by the exchange's instrument code,
@@ -517,6 +518,27 @@ API: `POST /api/instruments/{id}/perpetual/sync`, `GET /api/instruments/{id}/per
   share. When set, the trade-plan risk gate checks the paper book plus the new plan against
   them; a portfolio it cannot measure is then vetoed.
 - **API:** `POST /api/portfolio/construct`, `POST /api/portfolio/holdings`.
+
+**Statistics and experiments (Q-8).**
+- **Time-series statistics** (instrument page, "Run diagnostics"):
+  - ADF and KPSS stationarity of log price and returns, read jointly;
+  - CUSUM stability of the mean, and variance regimes (binary segmentation, LWZ penalty);
+  - an ARIMA baseline against a random walk out of sample (R2, Diebold-Mariano, direction
+    hit rate), gross of trading costs.
+- **Cointegration** (Portfolio page, "Test cointegration"):
+  - Engle-Granger for every pair and Johansen for the basket, with Bonferroni and
+    Benjamini-Hochberg adjustment;
+  - half-life, current z-score, and a hold-out test of the hedge ratio;
+  - a pair is "credible" only when it survives both the adjustment and the hold-out.
+- **Experiments page:** time-series, volatility-model, portfolio and cointegration runs are
+  stored with their inputs, data range, code version and results; backtests are listed too.
+  "Re-run" repeats a run on the same data range and reports whether the numbers reproduced, the
+  data changed or the code changed.
+- **API:** `POST /api/experiments` (kind `timeseries`, `volforecast`, `portfolio`,
+  `cointegration`), `GET /api/experiments`, `GET /api/experiments/{id}`,
+  `POST /api/experiments/{id}/rerun`.
+- **Quant analyst:** gets a time-series line and, when paper positions are open, a paper-book
+  risk line.
 
 ## AI providers (LLM infrastructure)
 

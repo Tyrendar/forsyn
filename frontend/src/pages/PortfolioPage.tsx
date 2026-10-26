@@ -3,7 +3,7 @@ import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Card, CardTitle } from "@/components/ui/card";
 import { Input, Select } from "@/components/ui/input";
-import { api, type ConstructResult, type HoldingsResult, type Instrument } from "@/lib/api";
+import { api, type CointegrationReport, type ConstructResult, type HoldingsResult, type Instrument } from "@/lib/api";
 import { fmtNum } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
@@ -170,6 +170,37 @@ function HoldingsView({ r }: { r: HoldingsResult }) {
   );
 }
 
+function CointegrationView({ r }: { r: CointegrationReport }) {
+  if (!r.available) return <p className="text-sm text-muted-foreground">Cointegration: {r.reason}</p>;
+  return (
+    <div className="space-y-2 text-sm">
+      <table className="num text-xs" data-testid="coint">
+        <thead className="text-muted-foreground">
+          <tr><th className="pe-3 text-start">pair (y ~ x)</th><th className="pe-3">EG p</th><th className="pe-3">BH p</th>
+            <th className="pe-3">hedge</th><th className="pe-3">half-life</th><th className="pe-3">z now</th>
+            <th className="pe-3">hold-out ADF p</th><th className="pe-3 text-start">credible</th></tr>
+        </thead>
+        <tbody>
+          {r.pairs.map((p) => (
+            <tr key={`${p.y}-${p.x}`}>
+              <td className="pe-3">{p.y} ~ {p.x}</td><td className="pe-3">{p.p.toFixed(4)}</td><td className="pe-3">{p.p_bh.toFixed(4)}</td>
+              <td className="pe-3">{fmtNum(p.hedge_ratio)}</td>
+              <td className="pe-3">{p.half_life == null ? "–" : `${fmtNum(p.half_life)} ${r.frequency === "weekly" ? "wk" : "d"}`}</td>
+              <td className="pe-3">{fmtNum(p.z_now)}</td><td className="pe-3">{p.holdout.adf_p.toFixed(3)}</td>
+              <td className={cn(p.credible ? "text-ok" : "text-muted-foreground")}>{p.credible ? "yes" : "no"}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <p className="text-xs text-muted-foreground">
+        {r.tests} pair tests on {r.n} {r.frequency} log prices in {r.base_currency}
+        {r.johansen && ` · Johansen rank ${r.johansen.rank_trace} (trace), ${r.johansen.rank_max_eig} (max eigenvalue)`}.
+        Credible = Benjamini-Hochberg p &lt; 0.05 and the hedge ratio from the first 70% still gives a stationary spread on the last 30%.
+      </p>
+    </div>
+  );
+}
+
 /** Portfolio construction (weights compared out of sample) and holdings risk (full repricing). */
 export function PortfolioPage() {
   const [assets, setAssets] = useState<Instrument[]>([]);
@@ -181,6 +212,10 @@ export function PortfolioPage() {
   const [volShift, setVolShift] = useState("");
   const build = useMutation({ mutationFn: api.portfolioConstruct });
   const risk = useMutation({ mutationFn: api.portfolioHoldings });
+  const coint = useMutation({
+    mutationFn: () => api.runExperiment<CointegrationReport>("cointegration", {
+      instrument_ids: assets.map((a) => a.id), base_currency: base }),
+  });
   return (
     <div className="space-y-4">
       <Card className="space-y-3">
@@ -206,7 +241,12 @@ export function PortfolioPage() {
             risk_aversion: aversion ? Number(aversion) : null,
             methods: ["equal", "inverse_vol", "min_variance", "risk_parity", ...(aversion ? ["mean_variance"] : [])],
           })}>{build.isPending ? "Computing…" : "Compare methods"}</Button>
+          <Button variant="outline" disabled={assets.length < 2 || coint.isPending} onClick={() => coint.mutate()}>
+            {coint.isPending ? "Testing…" : "Test cointegration"}
+          </Button>
         </div>
+        {coint.error && <p className="text-sm text-bad">{coint.error.message}</p>}
+        {coint.data?.result && <CointegrationView r={coint.data.result} />}
         {build.error && <p className="text-sm text-bad">{build.error.message}</p>}
         {build.data && <ConstructView r={build.data} />}
       </Card>

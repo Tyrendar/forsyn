@@ -2748,7 +2748,7 @@ No minimum or maximum order size is published, so only whole contracts are enfor
   fix (TSETMC adjustment fetch, rule applied to all statistics) is on branch
   `claude/heuristic-lederberg-d2267e`, not merged.
 
-**Next: Q-8, statistics, integration and the final feature matrix.** Acceptance criteria:
+**Q-8 acceptance criteria (as set after Q-7):**
 - **Time-series statistics:** ADF and KPSS stationarity, structural breaks (CUSUM /
   Bai-Perron style with statsmodels); ARIMA baselines with out-of-sample comparison against
   a random walk.
@@ -2763,12 +2763,150 @@ No minimum or maximum order size is published, so only whole contracts are enfor
   final; the feature matrix (implemented and tested / partial / data-blocked / not
   applicable) for the whole quant upgrade.
 
+### Q-8: Statistics, experiments, integration (2026-10-26)
+
+**Built**
+- `quant/timeseries.py`:
+  - **Stationarity:** ADF (lags by AIC) and KPSS on log price and log returns, read jointly
+    (stationary / unit root / inconclusive / conflicting); KPSS p-values at the table bound are
+    reported as bounds.
+  - **Breaks:** CUSUM of the return mean; variance regimes by binary segmentation with the LWZ
+    penalty. BIC over-split a planted single break; LWZ finds it within 8 days on four seeds,
+    with no false break on constant variance.
+  - **ARIMA baseline:** orders (0,0)-(1,1), AR(2), MA(2) by AIC; one-step out-of-sample
+    forecasts with parameters refit on past data only. Compared with a random walk:
+    out-of-sample R2, DM on squared errors, direction hit rate (flagged uninformative for a
+    constant forecast). Gross of costs.
+  - `clean_close` rebuilds closes without data breaks on price-limited markets.
+- `quant/cointegration.py`:
+  - Engle-Granger per pair (both orderings), Johansen rank for baskets of up to 12;
+  - half-life, current z-score, and a hold-out ADF of the spread at the hedge ratio from the
+    first 70%;
+  - Bonferroni and Benjamini-Hochberg adjustment; `credible` = BH p < 0.05 and the hold-out
+    holds.
+- **Experiments:**
+  - an `experiments` table (migration 0016) and `app/experiments.py` with runners for
+    `timeseries`, `volforecast`, `portfolio` and `cointegration`, all supporting an `end`
+    cut-off;
+  - a re-run uses the stored parameters on the stored data range and compares the summary
+    numbers (reproduced, data range same, code changed);
+  - backtests (own table since M6) are listed with them;
+  - portfolio construction and the volatility panel now store a run each time; the old GET
+    volatility endpoint still works, uncached runs are not stored.
+- **Quant evidence:** a time-series diagnostics line (cached per instrument and last bar) and a
+  paper-book line (holdings VaR/ES and concentration of open paper positions in the
+  instrument's currency).
+- **Fixes found on the way:** the same symbol on two venues collided in portfolio labels (now
+  "symbol (venue)").
+- **UI:** a `StatisticsPanel` on instrument pages; a cointegration table on the Portfolio page;
+  an Experiments page with re-run.
+
+**Real data (dev DB, 2026-10-26)**
+- **ARIMA vs random walk** (last 500 returns):
+  - SPY, AAPL and EUR/USD: AIC picks a constant mean; R2 0.1% / 0.1% / -0.2%, no
+    predictability;
+  - BTC: -1.4%;
+  - TSE stocks: ARMA(1,1) with out-of-sample R2 2.1% (خودرو), 2.5% (فولاد), 3.4% (وبملت);
+    only وبملت beats the random walk significantly (DM p 0.003, direction 285/495). Consistent
+    with serial correlation from TSE price limits; gross of the ~0.9% round trip.
+- **Stationarity:** every log price is a unit root and every return series stationary, except
+  BTC's price (only 1,008 days: "conflicting").
+- **Variance regimes:** 3-6 on long histories; خودرو shows a 2009 regime with 0.19% daily
+  volatility (market freeze).
+- **Cointegration:**
+  - SPY, AAPL, TGJU gold, GC=F (weekly, 1,104 weeks): gold reference vs gold futures p 1e-13,
+    yet not credible. The 2000-2018 hedge ratio (1.099 vs 1.036 on the full sample) leaves a
+    trending spread in the hold-out (ADF p 0.98): static-ratio cointegration is fragile even
+    for the same asset.
+  - TSE four stocks: no pair below p 0.15, Johansen rank 0.
+- **End-to-end:** 13 calls across Q-1 to Q-8 on real data all returned 200. A stored
+  time-series run re-ran reproduced exactly. Slowest: the Q-3 volatility report for خودرو
+  (15.6 s) and US/EU portfolio construction (12.2 s).
+
+**Tests (executed 2026-10-26)**
+- Backend: 499 passed, 5 skipped, on SQLite and on PostgreSQL (sequential runs); ruff clean.
+  9 warnings: 3 traced to statsmodels rank-deficiency notices (ADF on synthetic series in
+  the Q-6 to Q-8 tests); the other 6 were not traced.
+- Frontend: 49 passed; `tsc` clean; build OK.
+- New in `tests/test_timeseries_experiments.py` (7 tests):
+  - ADF/KPSS on a random walk;
+  - a planted variance break recovered on three seeds and none on constant variance; CUSUM;
+  - ARIMA finds a planted AR(1) and nothing in a random walk;
+  - data breaks cleaned only under price limits;
+  - a planted cointegrated pair credible among six tests, with exact Bonferroni/BH
+    adjustments;
+  - experiments stored and reproduced; newer data outside the range keeps them reproduced;
+  - a changed stored bar and changed code are reported;
+  - the API (cointegration, volforecast, construct stored, list, get, re-run, 422/404);
+  - both new evidence lines.
+- Frontend (3 new tests): the statistics panel, the Experiments page with re-run, the
+  volatility panel storing its run.
+
+**Limitations**
+- **ARIMA:** linear and gross of costs; direction tests ignore magnitude. A significant TSE
+  result is not a tradeable edge after ~0.9% round trips.
+- **Breaks:** binary segmentation is an approximation of Bai-Perron (not the global
+  optimum); only mean (CUSUM) and variance breaks are searched.
+- **Cointegration:** static hedge ratios only (no Kalman or rolling); multiple-testing control
+  covers the pairs of one run, not runs repeated over time.
+- **Experiments:** reproduce exactly only while stored bars and adjustments are unchanged;
+  differences are reported, not prevented.
+
+## Final feature matrix: quantitative engine upgrade (Q-1 to Q-8)
+
+Status: IMPLEMENTED_AND_TESTED (code and automated tests, run on real data) /
+PARTIALLY_IMPLEMENTED / BLOCKED_BY_DATA / NOT_APPLICABLE.
+
+| Capability | Status | Where / notes |
+|---|---|---|
+| Contract terms (underlying, multiplier, strike, expiry, right, exercise, settlement) | IMPLEMENTED_AND_TESTED | Q-1; TSE terms from TSETMC fields. Exercise style from a secondary source (unverified), settlement unknown: both disclosed. |
+| TSE/IFB option chains and quote checks | IMPLEMENTED_AND_TESTED | Q-1; snapshots forward-only, no per-quote timestamps |
+| US equity options | BLOCKED_BY_DATA | no official free source (Yahoo options unofficial) |
+| Crypto options (Deribit) | BLOCKED_BY_DATA | HTTP 403 here; needs `FORSYN_MARKETDATA_PROXY` |
+| Rate curves (IRR T-bills, USD CMT proxy, user override) | IMPLEMENTED_AND_TESTED | Q-1, Q-3 history |
+| BSM, 16 Greeks, IV, bounds, parity | IMPLEMENTED_AND_TESTED | Q-2 |
+| Contract-aware model selection | IMPLEMENTED_AND_TESTED | Q-2, Q-4 (BSM / Black-76 / CRR, unavailable when unknown) |
+| Black-76 | IMPLEMENTED_AND_TESTED | Q-4; calculator and selection. No futures options in reachable data. |
+| CRR/trinomial lattices, American exercise, cash dividends, American IV | IMPLEMENTED_AND_TESTED | Q-4 |
+| Monte Carlo (antithetic, control variates, Asian, barrier) | IMPLEMENTED_AND_TESTED | Q-4; research payoffs |
+| Realized volatility, IV history, rank/percentile | IMPLEMENTED_AND_TESTED | Q-3; IV history close-based (varying tenor) |
+| Smiles, term structure, SVI with arbitrage checks | IMPLEMENTED_AND_TESTED | Q-3; most TSE expiries too thin to fit |
+| Heston, SABR, local volatility | BLOCKED_BY_DATA | chains too thin to calibrate |
+| Strategy engine, templates, Greeks, scenarios, TSE constraints | IMPLEMENTED_AND_TESTED | Q-5; executable prices, daily bands |
+| Delta-hedged / volatility-premium research | BLOCKED_BY_DATA | needs a quote history (snapshots start Q-1) |
+| GARCH / GJR / EGARCH / HAR / EWMA with OOS QLIKE and DM | IMPLEMENTED_AND_TESTED | Q-6 |
+| Perpetual funding, mark/index, basis, OI | IMPLEMENTED_AND_TESTED | Q-6; KuCoin only, OI history forward-only |
+| Funding history in backtests | IMPLEMENTED_AND_TESTED | Q-6 |
+| Funding on Bitget/Gate | PARTIALLY_IMPLEMENTED | venues reachable for bars; funding not wired |
+| Dated futures, forward curves | BLOCKED_BY_DATA | Yahoo continuous futures only |
+| Swaps | NOT_APPLICABLE | no data or contracts |
+| Portfolio inputs (multi-currency, calendars, data breaks) | IMPLEMENTED_AND_TESTED | Q-7; FX: EUR/USD, USD/IRR (reference), USDT = USD |
+| Construction (equal, inverse vol, min variance, risk parity, mean-variance; LW covariance) with OOS comparison and costs | IMPLEMENTED_AND_TESTED | Q-7 |
+| VaR/ES (historical, parametric, FHS), Kupiec/Christoffersen | IMPLEMENTED_AND_TESTED | Q-7 |
+| Stress tests (worst windows, dated episodes, user shocks) | IMPLEMENTED_AND_TESTED | Q-7 |
+| Holdings risk with full option repricing | IMPLEMENTED_AND_TESTED | Q-7; volatility held constant |
+| Portfolio limits in the risk gate | IMPLEMENTED_AND_TESTED | Q-7; user-set only, never assumed |
+| Stationarity, breaks, ARIMA baselines | IMPLEMENTED_AND_TESTED | Q-8 |
+| Cointegration (EG, Johansen) with multiple-testing control | IMPLEMENTED_AND_TESTED | Q-8 |
+| Experiment tracking and reproduction | IMPLEMENTED_AND_TESTED | Q-8 (backtests since M6) |
+| Factors, cross-sectional ranking | BLOCKED_BY_DATA | bars are fetched per instrument; no full-universe history |
+| ML forecasting | PARTIALLY_IMPLEMENTED | Kronos forecast analyst (pre-Q); no further ML in this upgrade |
+| Quant analyst integration | IMPLEMENTED_AND_TESTED | options, volatility models, funding, time series, paper book; within the evidence budget |
+
 ## Next step
 
-All 12 milestones and the technical analyst upgrade are complete. Possible follow-ups:
-- set the risk limits on the Risk page so plans can be approved;
+All 12 milestones, the technical analyst upgrade and the quantitative engine upgrade (Q-1 to
+Q-8) are complete. Possible follow-ups:
+- set the risk limits on the Risk page (including the optional portfolio VaR/ES and
+  concentration limits) so plans can be approved;
+- review and merge `claude/heuristic-lederberg-d2267e`: the TSE data-break fix (adjustment
+  fetch gap, the rule applied to all statistics);
+- option data beyond TSE: Deribit through `FORSYN_MARKETDATA_PROXY`; US options need a
+  source you approve;
+- funding on Bitget/Gate; more FX pairs for multi-currency portfolios;
+- confirm the TSE option exercise style and settlement against the exchange specification;
 - add a second LLM provider key (e.g. Mistral) for model diversity on the board;
 - connect a fundamentals or news source;
-- configure a GitHub remote to push the history.
+- push the Q-1 to Q-8 commits to the remote (not pushed since the README update).
 
 Live order execution stays out of scope unless separately approved.

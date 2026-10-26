@@ -18,7 +18,7 @@ from app.derivatives import perpetuals
 from app.marketdata import registry
 from app.marketdata.series import adjustment_mode, load_series
 from app.marketdata.types import Timeframe
-from app.models import BacktestRun, Instrument, InstrumentType
+from app.models import BacktestRun, InstrumentType
 from app.quant import backtest as bt
 from app.quant import stats as qs
 from app.quant.presets import constraints_for, cost_preset
@@ -302,37 +302,16 @@ FORECAST_TTL_S = 600
 _forecast_cache: dict[tuple, tuple[float, dict]] = {}
 
 
-def _option_horizons(session, inst, ppy: float | None) -> list[dict]:
-    """Expiries of this underlying's live options with their ATM IV (quality-filtered smile)."""
-    from app.derivatives import volatility as dv
-
-    has = session.scalar(
-        select(Instrument.id)
-        .where(
-            Instrument.underlying_id == inst.id, Instrument.instrument_type == InstrumentType.OPTION
-        )
-        .limit(1)
-    )
-    if not has or not ppy:
-        return []
-    rep = dv.report(session, inst)
-    return [
-        {"expiry": e["expiry"], "days": max(1, round(e["T_years"] * ppy)),  # sessions to expiry
-         "atm_iv": e["smile"].get("atm_iv")}
-        for e in rep["expiries"]
-    ]  # fmt: skip
-
-
 @router.get(
     "/instruments/{instrument_id}/analysis/volatility-forecast", response_model=dict[str, Any]
 )
 def volatility_forecast(instrument_id: int, session: SessionDep) -> dict:
     """Out-of-sample comparison of EWMA, GARCH, GJR, EGARCH and HAR on daily returns, and a
-    forecast term structure (matched to option expiries when the instrument has options)."""
+    forecast term structure (matched to option expiries when the instrument has options).
+    Not stored; POST /experiments with kind `volforecast` stores the same report."""
     import time
 
-    from app.analysis.markets import rules_for
-    from app.quant import volforecast as vf
+    from app import experiments as X
 
     inst = _instrument(session, instrument_id)
     ls = load_series(session, inst, Timeframe.D1, adjusted=_adjust(inst, Timeframe.D1, True))
@@ -341,32 +320,11 @@ def volatility_forecast(instrument_id: int, session: SessionDep) -> dict:
     hit = _forecast_cache.get(key)
     if hit and time.monotonic() - hit[0] < FORECAST_TTL_S:
         return hit[1]
-    ppy = annualization(ls, df)
-    limits = rules_for(inst).price_limits.startswith("daily price limits")
-    ev = vf.evaluate(df, price_limits=limits)
-    opts = _option_horizons(session, inst, ppy)
-    horizons = sorted({1, 5, 21, 63, *(o["days"] for o in opts)})
-    ts = vf.term_structure(df, horizons, ppy, price_limits=limits)
-    pref = ev.get("preferred", "ewma")
-    compare = []
-    if ts.get("available"):
-        by_days = {h["days"]: h for h in ts["horizons"]}
-        for o in opts:
-            f = by_days[o["days"]].get(pref) or by_days[o["days"]]["ewma"]
-            fa = f["sigma_annual"]
-            gap = o["atm_iv"] - fa if o["atm_iv"] is not None and fa else None
-            compare.append(o | {"forecast_annual": fa, "iv_minus_forecast": gap})
-    out = jsonable({
-        "instrument_id": inst.id, "symbol": inst.symbol, "bars": len(df), "adjusted": ls.adjusted,
-        "periods_per_year": ppy, "price_limits": limits, "evaluation": ev, "term_structure": ts,
-        "options": compare,
-        "notes": [
-            "Forecasts are statistical estimates of variance, not trade signals.",
-            "A model replaces EWMA only when it is significantly better out of sample "
-            "(Diebold-Mariano on QLIKE, p < 0.05).",
-            "ATM IV minus forecast is descriptive: IV also prices risk premia and events.",
-        ],
-    })  # fmt: skip
+    try:
+        rep, _, _ = X.RUNNERS["volforecast"](session, {"instrument_id": inst.id})
+    except X.ExperimentError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    out = jsonable(rep | {"instrument_id": inst.id, "bars": len(df), "adjusted": ls.adjusted})
     _forecast_cache[key] = (time.monotonic(), out)
     return out
 

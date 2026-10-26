@@ -1,5 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { useMutation } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { Card, CardTitle } from "@/components/ui/card";
 import { api, type VolForecast, type VolHorizon } from "@/lib/api";
@@ -92,18 +91,21 @@ function Body({ v }: { v: VolForecast }) {
 
 /** Volatility models compared out of sample; computed on request (a few seconds). */
 export function VolForecastPanel({ id }: { id: number }) {
-  const [on, setOn] = useState(false);
-  const q = useQuery({ queryKey: ["vol-forecast", id], queryFn: () => api.volForecast(id), enabled: on });
+  const q = useMutation({
+    mutationFn: () => api.runExperiment<VolForecast>("volforecast", { instrument_id: id }),
+  });
+  const on = !q.isIdle;
   return (
     <Card className="space-y-3">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <CardTitle>Volatility models</CardTitle>
-        {!on && <Button variant="outline" onClick={() => setOn(true)}>Compare models</Button>}
+        {!on && <Button variant="outline" onClick={() => q.mutate()}>Compare models</Button>}
       </div>
       {!on && <p className="text-xs text-muted-foreground">EWMA, GARCH, GJR-GARCH, EGARCH and HAR, tested out of sample on daily returns.</p>}
-      {q.isLoading && <p className="text-sm text-muted-foreground">Fitting and testing models…</p>}
+      {q.isPending && <p className="text-sm text-muted-foreground">Fitting and testing models…</p>}
       {q.error && <p className="text-sm text-bad">{q.error.message}</p>}
-      {q.data && <Body v={q.data} />}
+      {q.data?.result && <Body v={q.data.result} />}
+      {q.data && <p className="text-xs text-muted-foreground">Stored as experiment #{q.data.id}.</p>}
     </Card>
   );
 }

@@ -47,6 +47,11 @@ class Aligned:
     notes: list[str] = field(default_factory=list)
 
 
+def _ts(x) -> pd.Timestamp:
+    t = pd.Timestamp(x)
+    return t.tz_localize("UTC") if t.tzinfo is None else t.tz_convert("UTC")
+
+
 def _norm(ccy: str) -> str:
     return PEGGED.get(ccy.upper(), ccy.upper())
 
@@ -127,7 +132,7 @@ def asset_returns(session: Session, inst: Instrument, base: str) -> tuple[pd.Ser
 
 
 def align(series: dict, keys: list[str], ppys: list[float | None], frequency: str = "auto",
-          start=None) -> tuple[pd.DataFrame, str, float, list[str]]:  # fmt: skip
+          start=None, end=None) -> tuple[pd.DataFrame, str, float, list[str]]:  # fmt: skip
     """Align log-return series (own dates) by the rule in the module docstring."""
     same = len(set(keys)) == 1
     if frequency == "auto":
@@ -136,7 +141,9 @@ def align(series: dict, keys: list[str], ppys: list[float | None], frequency: st
         raise PortfolioError("frequency must be auto, daily or weekly")
     df = pd.DataFrame(series)
     if start is not None:
-        df = df[df.index >= pd.Timestamp(start, tz="UTC")]
+        df = df[df.index >= _ts(start)]
+    if end is not None:  # reproduce a past run: only data up to its last date
+        df = df[df.index <= _ts(end)]
     notes = []
     if frequency == "daily":
         out = df.dropna()
@@ -159,7 +166,7 @@ def align(series: dict, keys: list[str], ppys: list[float | None], frequency: st
 
 
 def aligned(session: Session, instruments: list[Instrument], base: str,
-            frequency: str = "auto", start=None) -> Aligned:  # fmt: skip
+            frequency: str = "auto", start=None, end=None) -> Aligned:  # fmt: skip
     if not 2 <= len(instruments) <= 30:
         raise PortfolioError("a portfolio needs 2 to 30 instruments")
     if len({i.id for i in instruments}) != len(instruments):
@@ -169,8 +176,13 @@ def aligned(session: Session, instruments: list[Instrument], base: str,
         r, info = asset_returns(session, inst, base)
         series[inst.id] = r
         assets.append(info)
-    out, frequency, ppy, notes = align(series, [a["calendar"] for a in assets],
-                                       [a["ppy"] for a in assets], frequency, start)  # fmt: skip
+    syms = [a["symbol"] for a in assets]
+    for a in assets:  # unique labels: the same symbol on two venues gets the venue appended
+        a["label"] = (
+            a["symbol"] if syms.count(a["symbol"]) == 1 else f"{a['symbol']} ({a['venue']})"
+        )
+    keys, ppys = [a["calendar"] for a in assets], [a["ppy"] for a in assets]
+    out, frequency, ppy, notes = align(series, keys, ppys, frequency, start, end)
     for a in assets:
         if a["excluded_breaks"]:
             notes.append(f"{a['symbol']}: {len(a['excluded_breaks'])} returns beyond any daily "

@@ -233,6 +233,24 @@ class Disclosure(Base):
     retrieved_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
+class Experiment(Base):
+    """One stored analysis run (see app.experiments): inputs, data range, code version, results."""
+
+    __tablename__ = "experiments"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    kind: Mapped[str] = mapped_column(String(32), index=True)
+    params: Mapped[dict] = mapped_column(JSON)
+    data_start: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    data_end: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    n_obs: Mapped[int] = mapped_column(Integer)
+    code_version: Mapped[str | None] = mapped_column(String(64))
+    summary: Mapped[dict] = mapped_column(JSON)
+    result: Mapped[dict] = mapped_column(JSON)
+    rerun_of: Mapped[int | None] = mapped_column(ForeignKey("experiments.id", ondelete="SET NULL"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
 class BacktestRun(Base):
     """A stored backtest with every input needed to reproduce it."""
 

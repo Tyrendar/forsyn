@@ -7,6 +7,7 @@ import { InstrumentsPage } from "@/pages/InstrumentsPage";
 import { MonitorPage } from "@/pages/MonitorPage";
 import { PaperPage } from "@/pages/PaperPage";
 import { ProvidersPage } from "@/pages/ProvidersPage";
+import { ExperimentsPage } from "@/pages/ExperimentsPage";
 import { PortfolioPage } from "@/pages/PortfolioPage";
 import { RiskPage } from "@/pages/RiskPage";
 import { SourcesPage } from "@/pages/SourcesPage";
@@ -25,6 +26,7 @@ const NAV = [
   { to: "/sources", label: "Data sources" },
   { to: "/ai", label: "AI providers" },
   { to: "/portfolio", label: "Portfolio" },
+  { to: "/experiments", label: "Experiments" },
   { to: "/risk", label: "Risk" },
   { to: "/paper", label: "Paper" },
   { to: "/monitor", label: "Monitor" },
@@ -76,6 +78,7 @@ export function App() {
         <Route path="sources" element={<SourcesPage />} />
         <Route path="ai" element={<ProvidersPage />} />
         <Route path="portfolio" element={<PortfolioPage />} />
+        <Route path="experiments" element={<ExperimentsPage />} />
         <Route path="risk" element={<RiskPage />} />
         <Route path="paper" element={<PaperPage />} />
         <Route path="monitor" element={<MonitorPage />} />

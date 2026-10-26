@@ -43,7 +43,7 @@ const perp: PerpetualReport = {
 
 describe("Volatility models panel", () => {
   it("runs on request and shows the comparison, terms and IV vs forecast", async () => {
-    const fetch = mockFetch(() => [200, forecast]);
+    const fetch = mockFetch(() => [200, { id: 5, kind: "volforecast", result: forecast }]);
     renderWithProviders(<VolForecastPanel id={7} />);
     expect(fetch).not.toHaveBeenCalled(); // costly: only on request
     fireEvent.click(screen.getByRole("button", { name: "Compare models" }));
@@ -53,6 +53,8 @@ describe("Volatility models panel", () => {
     expect(screen.getByTestId("forecast-terms")).toHaveTextContent("38.8%");
     expect(screen.getByTestId("iv-vs-forecast")).toHaveTextContent("18.0%");
     expect(screen.getByText(/1 returns beyond any daily price band/)).toBeInTheDocument();
+    expect(screen.getByText("Stored as experiment #5.")).toBeInTheDocument();
+    expect(String(fetch.mock.calls[0][0])).toContain("/experiments");
   });
 });
 

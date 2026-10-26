@@ -13,6 +13,7 @@ from app.api import (
     analysis,
     derivatives,
     disclosures,
+    experiments,
     health,
     instruments,
     llm,
@@ -101,6 +102,7 @@ def create_app() -> FastAPI:
     app.include_router(trading.router, prefix="/api")
     app.include_router(paper.router, prefix="/api")
     app.include_router(portfolio.router, prefix="/api")
+    app.include_router(experiments.router, prefix="/api")
     log.info("Forsyn API %s started (env=%s)", __version__, settings.env)
     return app
 

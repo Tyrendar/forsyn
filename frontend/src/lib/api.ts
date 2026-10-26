@@ -1168,6 +1168,46 @@ export interface HoldingsResult {
   fx: string[];
 }
 
+export interface Experiment<R = Record<string, unknown>> {
+  id: number;
+  kind: string;
+  params: Record<string, unknown>;
+  summary: Record<string, string | number | boolean | null>;
+  data_start: string;
+  data_end: string;
+  n_obs: number;
+  code_version: string | null;
+  rerun_of: number | null;
+  created_at: string | null;
+  result?: R;
+}
+
+export interface TimeSeriesReport {
+  available: boolean; reason?: string; symbol: string; n: number;
+  stationarity: Record<"log_price" | "log_returns", {
+    adf: { stat: number; p: number; lags: number };
+    kpss: { stat: number; p: number; p_at_table_bound: boolean };
+    verdict: string;
+  }>;
+  breaks: {
+    cusum_mean: { stat: number; p: number; stable: boolean };
+    variance_regimes: { start: string; end: string; n: number; sd: number }[];
+  };
+  arima: { available: boolean; reason?: string; order: number[]; oos: number; r2_oos: number;
+           mse_model: number; mse_random_walk: number; dm_vs_random_walk: { p: number | null };
+           direction: { hits: number; n: number; p: number | null; informative: boolean } };
+  data_quality: { excluded: { date: string }[] };
+}
+
+export interface CointegrationReport {
+  available: boolean; reason?: string; n: number; tests: number; frequency: string; base_currency: string;
+  pairs: { y: string; x: string; p: number; p_bh: number; p_bonferroni: number; hedge_ratio: number;
+           half_life: number | null; z_now: number | null; credible: boolean;
+           holdout: { adf_p: number; holds: boolean } }[];
+  johansen?: { rank_trace: number; rank_max_eig: number };
+  notes: string[];
+}
+
 export const api = {
   health: () => request<Health>("GET", "/health", undefined, [503]),
   instruments: (q?: string, assetClass?: AssetClass) =>
@@ -1260,6 +1300,13 @@ export const api = {
     request<Record<string, unknown>>("POST", `/instruments/${id}/perpetual/sync`),
   portfolioConstruct: (body: Record<string, unknown>) => post<ConstructResult>("/portfolio/construct", body),
   portfolioHoldings: (body: Record<string, unknown>) => post<HoldingsResult>("/portfolio/holdings", body),
+  runExperiment: <R,>(kind: string, params: Record<string, unknown>) =>
+    post<Experiment<R>>("/experiments", { kind, params }),
+  experiments: (kind?: string) => get<Experiment[]>("/experiments", { kind }),
+  rerunExperiment: (id: number) =>
+    post<{ experiment: Experiment; comparison: { reproduced: boolean; code_changed: boolean;
+      data_range_same: boolean; differences: Record<string, { original: unknown; rerun: unknown }> } }>(
+      `/experiments/${id}/rerun`, {}),
   strategyTemplates: () => get<Record<string, StrategyTemplate>>("/strategies/templates"),
   analyzeStrategy: (id: number, body: StrategyIn) =>
     post<StrategyResult>(`/instruments/${id}/strategies`, body),

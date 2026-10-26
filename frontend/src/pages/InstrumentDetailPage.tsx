@@ -6,6 +6,7 @@ import { DisclosuresPanel } from "@/components/DisclosuresPanel";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { OptionsPanel } from "@/components/OptionsPanel";
 import { PerpetualPanel } from "@/components/PerpetualPanel";
+import { StatisticsPanel } from "@/components/StatisticsPanel";
 import { StrategyPanel } from "@/components/StrategyPanel";
 import { type ChartLevel, type ChartMarker, type Overlay, PriceChart } from "@/components/PriceChart";
 import { QuantPanel } from "@/components/QuantPanel";
@@ -380,6 +381,11 @@ export function InstrumentDetailPage() {
       {quant.data && (
         <ErrorBoundary key={`q-${tf}`} label="Risk statistics">
           <QuantPanel q={quant.data} />
+        </ErrorBoundary>
+      )}
+      {hasBars && (
+        <ErrorBoundary label="Statistics">
+          <StatisticsPanel id={id} />
         </ErrorBoundary>
       )}
       {hasBars && (
