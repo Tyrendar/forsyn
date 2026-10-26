@@ -243,7 +243,7 @@ def _conditional_items(pack: EvidencePack, df, ppy, locks: bool, at) -> None:
         )
 
 
-def _vol_items(pack: EvidencePack, df, ppy, at) -> None:
+def _vol_items(pack: EvidencePack, df, ppy, at, inst: Instrument | None = None) -> None:
     v = qv.vol_forecast(df["close"], year_bars=_year_bars(ppy))
     if v is None:
         pack.missing.append("Volatility forecast: fewer than 60 returns.")
@@ -261,6 +261,8 @@ def _vol_items(pack: EvidencePack, df, ppy, at) -> None:
         "calc:volatility",
         at,
     )
+    if _vol_model_items(pack, df, ppy, at, inst):
+        return
     g = v["garch"]
     if g["ok"]:
         gh = v["garch_h"]
@@ -277,6 +279,85 @@ def _vol_items(pack: EvidencePack, df, ppy, at) -> None:
         )
     else:
         pack.missing.append(f"GARCH(1,1) not reported: {g['reason']}.")
+
+
+def _vol_model_items(pack: EvidencePack, df, ppy, at, inst: Instrument | None) -> bool:
+    """Out-of-sample model comparison (EWMA, GARCH, GJR, EGARCH, HAR); False when too short."""
+    from app.analysis.markets import rules_for
+    from app.quant import volforecast as vf
+
+    limits = bool(inst) and rules_for(inst).price_limits.startswith("daily price limits")
+    ev = vf.evaluate(df, price_limits=limits)
+    if not ev["available"]:
+        return False
+    ms = ev["models"]
+    parts = []
+    for k in ("ewma", "garch", "gjr", "egarch", "har"):
+        m = ms.get(k, {})
+        if m.get("status") != "ok":
+            continue
+        dm = m.get("vs_ewma")
+        p = f", DM p {_f(dm['p'], 2)}" if dm and dm.get("p") is not None else ""
+        parts.append(f"{k.upper()} {_f(m['qlike'], 4)}{p}")
+    pref = ev["preferred"]
+    ts = vf.term_structure(df, [21], ppy, price_limits=limits)
+    fc = ""
+    if ts.get("available") and ppy:
+        h = ts["horizons"][0]
+        sig = (h.get(pref) or h["ewma"])["sigma_annual"]
+        real = ts["realized_1y_daily_pct"] / 100 * np.sqrt(ppy)
+        fc = (f" 21-session forecast (preferred) {_pct(sig)} annualized vs realized last year "
+              f"{_pct(real)}.")  # fmt: skip
+    q = ev["data_quality"]
+    dq = ""
+    if q["excluded"]:
+        dq = (f" {len(q['excluded'])} returns beyond any daily price band excluded as data breaks "
+              f"(latest {q['excluded'][-1]['date'][:10]}).")  # fmt: skip
+    if q.get("locked_share"):
+        dq += (f" {_pct(q['locked_share'])} of recent sessions were limit-locked (variance "
+               "understated).")  # fmt: skip
+    pack.add(
+        "Q",
+        f"Volatility models out of sample ({ev['oos']} daily returns from {ev['oos_start'][:10]}, "
+        f"refit every {ev['refit_every']}; mean QLIKE vs squared returns, lower is better): "
+        f"{'; '.join(parts)}. Preferred: {vf.LABELS[pref]} ({ev['preferred_reason']}).{fc}{dq}",
+        "calc:volforecast",
+        at,
+    )
+    return True
+
+
+def _bp(x: float) -> str:
+    """Small fractions (funding, basis) in basis points."""
+    return f"{x * 1e4:.2f} bp"
+
+
+def _perp_items(session: Session, pack: EvidencePack, inst: Instrument) -> None:
+    """Funding, mark/index and basis of a KuCoin perpetual, from stored data only."""
+    from app.derivatives import perpetuals as pp
+
+    r = pp.report(session, inst)
+    f = r["funding"]
+    if not f["available"]:
+        pack.missing.append(
+            "Perpetual funding: no history stored (sync it on the instrument page)."
+        )
+        return
+    w = {x["days"]: x for x in f["windows"]}
+    ann = ", ".join(f"{d}d {_pct(w[d]['annualized'])}" for d in (7, 30, 90, 365)
+                    if w[d]["annualized"] is not None)  # fmt: skip
+    text = (f"Perpetual funding ({f['n']} settlements every {_f(f['interval_hours'], 3)}h since "
+            f"{f['first'][:10]}; positive = longs pay): last {_bp(f['last']['rate'])}; "
+            f"annualized {ann}; positive in {_pct(w[90]['positive_share'])} of the last 90 "
+            "days.")  # fmt: skip
+    lt = r.get("latest")
+    if lt and lt.get("premium_mark_vs_index") is not None:
+        text += f" Mark vs index {_bp(lt['premium_mark_vs_index'])} at {lt['ts'][:16]}."
+    b = r["basis"]
+    if b.get("available"):
+        text += (f" Daily basis vs {b['spot']}: last {_bp(b['last']['basis'])}, 90-day mean "
+                 f"{_bp(b['mean_90'])}{' (stale)' if b.get('stale') else ''}.")  # fmt: skip
+    pack.add("Q", text + " Past funding is not a forecast.", "calc:funding", f["last"]["ts"])
 
 
 def _cross_refs(inst: Instrument) -> list[tuple[str, list[str], tuple[str, ...]]]:
@@ -906,7 +987,7 @@ def quant_pack(session: Session, inst: Instrument) -> EvidencePack:
             src,
             at,
         )
-    _vol_items(pack, df, ppy, at)
+    _vol_items(pack, df, ppy, at, inst)
     costs, cost_note = cost_preset(inst)
     cons, _ = constraints_for(inst)
     pack.notes.append(f"Backtest costs are assumptions: {cost_note}")
@@ -968,11 +1049,15 @@ def quant_pack(session: Session, inst: Instrument) -> EvidencePack:
 
 
 def _option_items(session: Session, pack: EvidencePack, inst: Instrument) -> None:
-    """Options on this underlying: a compact chain summary (never the chain itself)."""
+    """Options on this underlying: a compact chain summary (never the chain itself). For a
+    perpetual: its funding and basis instead."""
     from app.derivatives.valuation import chain
     from app.models import InstrumentType
 
     if inst.instrument_type == InstrumentType.OPTION:
+        return
+    if inst.instrument_type == InstrumentType.PERPETUAL and inst.venue.code == "kucoin-futures":
+        _perp_items(session, pack, inst)
         return
     c = chain(session, inst)
     rows = [x for x in c["contracts"] if x["quotes"]]

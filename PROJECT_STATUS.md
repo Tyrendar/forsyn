@@ -2481,7 +2481,7 @@ No minimum or maximum order size is published, so only whole contracts are enfor
 - **Quotes:** from the latest snapshot. After-hours snapshots have the widest spreads and the
   most missing sides.
 
-**Next: Q-6, volatility forecasting and perpetual funding.** Acceptance criteria:
+**Q-6 acceptance criteria (as set after Q-5):**
 - Volatility forecasts with `arch`:
   - GARCH(1,1), GJR-GARCH and EGARCH;
   - HAR-RV on daily realized measures;
@@ -2499,6 +2499,130 @@ No minimum or maximum order size is published, so only whole contracts are enfor
     history exists.
 - Quant evidence lines for both, tests (including a planted GARCH process recovered), and
   real-data runs.
+
+### Q-6: Volatility forecasting and perpetual funding (2026-10-26)
+
+**Discovery**
+- **KuCoin Futures REST:** reachable keyless, but CCXT cannot load its markets here (the full
+  contract list and the currency list time out). Funding, contract detail and klines are
+  therefore called directly; spot candles too, for the basis.
+  - Funding history is 8-hourly, in pages of 100.
+  - Contract detail gives mark, index, open interest and the multiplier.
+  - No open-interest history is published.
+- **TSE adjusted daily series still contain unadjusted breaks.** وبملت's adjusted closes include
+  -87% (2025-08-05) and -154% (2020-09-12) log returns; خودرو and others have them too. These
+  made GARCH project 214% volatility and EGARCH reach a QLIKE of 214.
+  - Fix in the variance models: on price-limited markets, returns beyond 20% are treated as
+    data breaks.
+  - Not fixed: the existing risk statistics (drawdown, kurtosis) still include them.
+
+**Built**
+- `quant/volforecast.py`:
+  - **Models:** EWMA (0.94), GARCH(1,1), GJR-GARCH(1,1,1) and EGARCH(1,1,1) via `arch`
+    (normal, constant mean, percent returns); HAR on Garman-Klass range variance with
+    squared-return targets.
+  - **Rolling test:** last 500 returns, refits every 21 on up to 1,500 returns. A failed or
+    non-converged refit keeps the last good parameters, or EWMA; these are counted.
+  - **Scoring:** QLIKE and MSE vs squared returns; Diebold-Mariano with a Newey-West variance
+    vs EWMA. The preferred model must be significantly better than EWMA.
+  - **Stability:** persistence range across refits.
+  - **Term structure:** analytic for GARCH/GJR, seeded simulation for EGARCH, flat EWMA. A
+    one-day forecast more than 3x from realized volatility is flagged implausible.
+  - **Data quality:** data-break exclusion on price-limited markets; locked-session share.
+- `GET /instruments/{id}/analysis/volatility-forecast`: evaluation, the term structure at
+  1/5/21/63 sessions and each option expiry, ATM IV vs forecast. Cached 10 min.
+- **Quant evidence:** a model-comparison line replaces the in-sample GARCH line when there are
+  at least 600 returns; the old line remains for shorter series.
+- **Perpetuals:**
+  - a `funding_rates` table and `quote_snapshots.mark_price` (migration 0015);
+  - `derivatives/perpetuals.py`: paged and incremental funding sync; contract snapshot (also
+    stores the exchange multiplier); perpetual and spot daily bars; one retry; refresh steps
+    fail independently;
+  - a report with 7/30/90/365-day windows (sum paid by a long, annualized, positive share,
+    min/max, completeness), gaps, interval, mark vs index, open interest in contracts and
+    value, daily basis vs spot (with staleness);
+  - quant evidence: a funding line.
+- **Backtests:** per-bar settled funding (`open_j`, `open_j+1`] replaces the constant on
+  covered bars; uncovered bars keep the constant. The coverage note is in the results.
+- **UI:** `VolForecastPanel` (on request) and `PerpetualPanel`.
+
+**Real data (dev DB, 2026-10-25/26)**
+- **Model comparison on 12 stored series** (about 1.5 s each, 500 out-of-sample days):
+  - **Significantly better than EWMA:** HAR for AAPL, SPY and SAP (DM p 0.006-0.03); GARCH
+    variants also beat EWMA on AAPL and SPY.
+  - **Not significantly better (EWMA kept):** gold, EUR/USD, BTC/USDT (GJR best, p 0.34), all
+    TSE stocks (خودرو GARCH p 0.57; وبملت HAR p 0.53), USD/IRR and coin reference series.
+  - **HAR is poor where the daily range is uninformative:** خودرو QLIKE 18.2 before break
+    exclusion; GC=F 4.06.
+- **وبملت after exclusion:** 13 data breaks excluded; 12.6% of recent sessions limit-locked;
+  21-session forecast 34.4% annualized vs 35.9% realized.
+- **خودرو options:** ATM IV 53-84% vs a 35% forecast at the two nearest expiries.
+- **KuCoin BTC and ETH perpetuals** (365 days, 1,095 settlements each, no gaps):
+  - BTC funding annualized 7.0% (7d), 5.4% (30d), 5.2% (90d), 1.3% (365d); positive in 90% of
+    the last 90 days;
+  - open interest 10.1M contracts, about $814M;
+  - perpetual 3.6 bp below index; daily basis -5.4 bp, 90-day mean -4.2 bp;
+  - ETH is similar (5.2-7.6%, $423M, basis -3.6 bp).
+  - Positive funding while the perpetual trades below spot is consistent with the
+    `dailyInterestRate` (0.0003) field KuCoin returns.
+- **Fixed after the real-data run:**
+  - TSE data breaks;
+  - the funding interval was misread (µs timestamps);
+  - the 365-day window was marked incomplete at the exact boundary;
+  - the multiplier was missing;
+  - stale spot bars for the basis;
+  - an ETH read timeout aborted the whole refresh;
+  - persistence 0.999 was displayed as 1;
+  - option horizons used the 10-day minimum window of realized vol instead of the actual
+    sessions to expiry.
+
+**Tests (executed 2026-10-26)**
+- Backend: 483 passed, 5 skipped, on SQLite and on PostgreSQL (sequential runs); ruff clean.
+- Frontend: 46 passed; `tsc` clean; build OK.
+- New in `tests/test_volforecast_funding.py` (8 tests):
+  - planted GARCH(0.02, 0.08, 0.90) recovered (alpha, beta, persistence) and beating EWMA out
+    of sample; the preference rule;
+  - no look-ahead: a forecast at t is identical with or without later data;
+  - seeded EGARCH reproducible; flat EWMA;
+  - DM on known loss differences; short series; data-break exclusion only under price
+    limits; HAR with OHLC;
+  - **funding:** paged and incremental sync (300 settlements, 8h, then nothing new), the
+    multiplier stored, window sums and annualization, completeness, mark vs index,
+    open-interest value, basis, a non-perpetual refused, a failed step isolated;
+  - **backtests:** history replaces the constant (longs pay, shorts receive, NaN bars use the
+    constant);
+  - the API (sync, report, 422s, cached forecast) and both evidence lines.
+- Frontend (2 new tests): the model panel runs only on request and shows the comparison;
+  the perpetual panel shows windows and basis points.
+
+**Limitations**
+- **Squared returns are a noisy target:** DM tests on 500 days have low power, so "not
+  significantly better" is common and does not mean the models are equal.
+- **HAR:** not intraday realized variance (no intraday data stored); it is weak where daily
+  ranges are uninformative (TSE limit-locked days).
+- **Distribution:** normal errors only (no Student-t).
+- **TSE data breaks:** the 20% threshold catches large unadjusted events only; smaller ones
+  remain.
+- **Perpetuals:** KuCoin only, and open-interest history is forward-only. Funding statistics
+  are past payments, not forecasts.
+- **Backtest funding:** settlements are charged on the bar's notional at the open; intrabar
+  position changes are not split.
+
+**Next: Q-7, portfolio construction and risk.** Acceptance criteria:
+- **Portfolio inputs:** aligned returns across venues and calendars (no forward-filled prices
+  counted as returns), FX conversion to one currency, data breaks excluded as in Q-6.
+- **Construction** (long-only by default; constraints are explicit):
+  - equal weight, inverse volatility, minimum variance, risk parity, mean-variance with a
+    shrunk covariance (Ledoit-Wolf);
+  - out-of-sample comparison with rebalancing costs.
+- **Risk:**
+  - historical, parametric and filtered-historical VaR/ES, with backtests (Kupiec and
+    Christoffersen);
+  - stress tests on historical episodes and user shocks;
+  - full repricing of option positions (Q-5 engine) inside portfolio scenarios.
+- **Risk gate:** portfolio-level checks (concentration, VaR/ES limits, option Greeks) feeding
+  the existing trade-plan risk gate, with limits set by the user (never assumed).
+- An API, a UI page, tests (including known analytic portfolios) and real-data runs.
 
 ## Next step
 

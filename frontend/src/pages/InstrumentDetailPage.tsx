@@ -5,10 +5,12 @@ import { AnalystsPanel } from "@/components/AnalystsPanel";
 import { DisclosuresPanel } from "@/components/DisclosuresPanel";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { OptionsPanel } from "@/components/OptionsPanel";
+import { PerpetualPanel } from "@/components/PerpetualPanel";
 import { StrategyPanel } from "@/components/StrategyPanel";
 import { type ChartLevel, type ChartMarker, type Overlay, PriceChart } from "@/components/PriceChart";
 import { QuantPanel } from "@/components/QuantPanel";
 import { TechnicalPanel } from "@/components/TechnicalPanel";
+import { VolForecastPanel } from "@/components/VolForecastPanel";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { api, type BarSeries, type FetchReport, fmtUtc, type Timeframe } from "@/lib/api";
@@ -378,6 +380,16 @@ export function InstrumentDetailPage() {
       {quant.data && (
         <ErrorBoundary key={`q-${tf}`} label="Risk statistics">
           <QuantPanel q={quant.data} />
+        </ErrorBoundary>
+      )}
+      {hasBars && (
+        <ErrorBoundary label="Volatility models">
+          <VolForecastPanel id={id} />
+        </ErrorBoundary>
+      )}
+      {i && i.venue.code === "kucoin-futures" && i.instrument_type === "perpetual" && (
+        <ErrorBoundary label="Perpetual">
+          <PerpetualPanel id={id} />
         </ErrorBoundary>
       )}
       {i && ["TSE", "IFB"].includes(i.venue.code) && i.instrument_type !== "option" && (

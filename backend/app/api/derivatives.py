@@ -19,6 +19,7 @@ from app.derivatives import (
     bsm,
     history,
     montecarlo,
+    perpetuals,
     trees,
     tse_options,
     valuation,
@@ -39,6 +40,40 @@ def tsetmc_get() -> Callable[[str], object]:
     if not get_settings().iran_markets:
         raise HTTPException(409, "Iranian markets are disabled (FORSYN_IRAN_MARKETS=false)")
     return registry.tsetmc_client().get
+
+
+def kucoin_fetch() -> Callable[[str], object]:
+    proxy = get_settings().marketdata_proxy
+    return perpetuals.kucoin_get(proxy.get_secret_value() if proxy else None)
+
+
+KucoinGet = Annotated[Callable[[str], object], Depends(kucoin_fetch)]
+
+
+def _perp(session, instrument_id: int) -> Instrument:
+    inst = session.get(Instrument, instrument_id, options=[joinedload(Instrument.venue)])
+    if inst is None:
+        raise HTTPException(404, "Instrument not found")
+    try:
+        perpetuals.check(inst)
+    except perpetuals.PerpError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    return inst
+
+
+@router.post("/instruments/{instrument_id}/perpetual/sync", response_model=dict[str, Any])
+def sync_perpetual(instrument_id: int, session: SessionDep, get: KucoinGet, days: int = 365):
+    """Funding history (to `days` back), a contract snapshot, and daily bars of the perpetual
+    and its spot pair from KuCoin. Steps fail independently and say why."""
+    if not 1 <= days <= 1500:
+        raise HTTPException(422, "days must be in [1, 1500]")
+    return perpetuals.refresh(session, _perp(session, instrument_id), get, days=days)
+
+
+@router.get("/instruments/{instrument_id}/perpetual", response_model=dict[str, Any])
+def perpetual_report(instrument_id: int, session: SessionDep, as_of: datetime | None = None):
+    """Stored funding statistics, latest mark/index/open interest, and basis vs spot."""
+    return plain(perpetuals.report(session, _perp(session, instrument_id), as_of))
 
 
 def fred_fetch() -> Callable[[str], str]:

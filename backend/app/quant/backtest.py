@@ -152,6 +152,8 @@ def simulate(df: pd.DataFrame, target: pd.Series, costs: Costs, cons: Constraint
         tgt = np.clip(tgt, 0, 1)
     # Unit-safe: pandas may store datetimes in ns or us resolution.
     days = np.r_[0.0, df.index.to_series().diff().dt.total_seconds().to_numpy()[1:] / 86400]
+    # optional per-bar funding history (fraction of notional); NaN bars use the constant
+    fund = df["funding"].to_numpy(dtype=float) if "funding" in df.columns else None
     n = len(df)
     eq, pos = np.ones(n), np.zeros(n)
     trades: list[Trade] = []
@@ -183,7 +185,9 @@ def simulate(df: pd.DataFrame, target: pd.Series, costs: Costs, cons: Constraint
                     cost_sum += leg
                 p = want
         e *= 1 + p * (c[j] / o[j] - 1)  # intraday with the current position
-        if p and costs.funding_bps_per_day:
+        if p and fund is not None and not np.isnan(fund[j]):
+            e *= 1 - p * fund[j]  # settled funding during the bar (longs pay when positive)
+        elif p and costs.funding_bps_per_day:
             e *= 1 - p * costs.funding_bps_per_day / 1e4 * days[j]
         if open_trade:
             open_trade.bars += 1

@@ -512,8 +512,29 @@ class QuoteSnapshot(Base):
     volume: Mapped[float | None] = mapped_column(Double)
     trades: Mapped[int | None] = mapped_column(Integer)
     open_interest: Mapped[float | None] = mapped_column(Double)
-    underlying_price: Mapped[float | None] = mapped_column(Double)
+    underlying_price: Mapped[float | None] = mapped_column(Double)  # perpetuals: index price
+    mark_price: Mapped[float | None] = mapped_column(Double)  # perpetuals: exchange mark price
     flags: Mapped[list] = mapped_column(JSON, default=list)
+
+
+class FundingRate(Base):
+    """One settled funding payment of a perpetual contract, as published by the exchange.
+
+    `rate` is per funding interval, as a fraction of notional: positive = longs pay shorts.
+    `ts` is the settlement time."""
+
+    __tablename__ = "funding_rates"
+    __table_args__ = (UniqueConstraint("instrument_id", "ts"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    instrument_id: Mapped[int] = mapped_column(
+        ForeignKey("instruments.id", ondelete="CASCADE"), index=True
+    )
+    ts: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    rate: Mapped[float] = mapped_column(Double)
+    interval_hours: Mapped[float | None] = mapped_column(Double)
+    source: Mapped[str] = mapped_column(String(32))
+    retrieved_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
 class RatePoint(Base):

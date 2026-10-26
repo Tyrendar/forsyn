@@ -335,7 +335,8 @@ parameters are fixed in advance and never fitted to the data being evaluated.
 
 The quantitative engine is being extended to derivatives in milestones (see
 [PROJECT_STATUS.md](PROJECT_STATUS.md)). Q-1 added the inputs, Q-2 the pricing core, Q-3
-volatility analytics, Q-4 alternative pricing models, Q-5 option strategies.
+volatility analytics, Q-4 alternative pricing models, Q-5 option strategies, Q-6 volatility
+forecasting and perpetual funding.
 
 - **TSE/IFB options:** `POST /api/derivatives/tse/sync` stores option contracts from TSETMC's
   option market watch. Each is linked to its underlying by the exchange's instrument code,
@@ -464,6 +465,38 @@ the listed contracts.
   - `GET /api/strategies/templates`;
   - `POST /api/instruments/{id}/strategies` (a template or explicit legs);
   - `POST /api/strategies/analyze` (a calculator on your own prices and volatilities).
+
+**Volatility models (Q-6).** On any instrument with daily bars, **Volatility models** ->
+"Compare models" runs EWMA, GARCH(1,1), GJR-GARCH, EGARCH and HAR (via `arch`). It takes a few
+seconds.
+- **Test:** one-step forecasts over the last 500 daily returns, refit every 21. Scored with
+  QLIKE and MSE against squared returns.
+- **Choice:** a model replaces EWMA only if a Diebold-Mariano test says it is significantly
+  better (p < 0.05).
+- **Output:**
+  - a forecast term structure;
+  - for TSE underlyings with options, ATM IV vs the forecast for each expiry (descriptive).
+- **TSE/IFB data checks:**
+  - returns beyond any daily price band (|log return| > 20%) are excluded as data breaks
+    (unadjusted corporate actions), and listed;
+  - the share of limit-locked sessions is reported, since it understates variance.
+- **API:** `GET /api/instruments/{id}/analysis/volatility-forecast`.
+
+**Perpetual funding (Q-6).** KuCoin perpetuals have a **Perpetual funding and basis** panel.
+"Sync from KuCoin" stores:
+- settled funding history (365 days);
+- a mark/index/open-interest snapshot (open-interest history only builds up from these);
+- daily bars of the perpetual and its spot pair.
+
+The panel shows:
+- what a long paid over 7/30/90/365 days, and annualized;
+- the share of positive settlements and a funding chart;
+- mark vs index and daily basis vs spot.
+
+Backtests of a perpetual use the stored funding history on the bars it covers instead of the
+constant assumption (`funding_source`: `auto` or `constant`).
+
+API: `POST /api/instruments/{id}/perpetual/sync`, `GET /api/instruments/{id}/perpetual`.
 
 ## AI providers (LLM infrastructure)
 

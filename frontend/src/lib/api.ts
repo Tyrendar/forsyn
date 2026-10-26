@@ -1051,6 +1051,75 @@ export interface StrategyResult {
   };
 }
 
+export interface VolModel {
+  label: string;
+  status: string;
+  reason?: string;
+  qlike?: number;
+  mse?: number;
+  refits?: number;
+  failed_refits?: number;
+  persistence?: { min: number; median: number; max: number } | null;
+  vs_ewma?: { mean_diff: number; stat: number | null; p: number | null } | null;
+}
+
+export interface VolHorizon {
+  sigma_annual: number | null;
+  sigma_horizon: number;
+}
+
+export interface VolForecast {
+  symbol: string;
+  periods_per_year: number | null;
+  evaluation: {
+    available: boolean;
+    reason?: string;
+    oos: number;
+    oos_start: string;
+    refit_every: number;
+    target: string;
+    models: Record<string, VolModel>;
+    preferred: string;
+    preferred_reason: string;
+    data_quality: { excluded: { date: string; log_return_pct: number }[]; locked_share?: number };
+  };
+  term_structure: {
+    available: boolean;
+    reason?: string;
+    fits: Record<string, { status: string; implausible?: boolean }>;
+    horizons: { days: number; [model: string]: number | VolHorizon }[];
+  };
+  options: { expiry: string; days: number; atm_iv: number | null; forecast_annual: number | null;
+             iv_minus_forecast: number | null }[];
+  notes: string[];
+}
+
+export interface FundingWindow {
+  days: number; n: number; complete: boolean; sum: number | null; annualized: number | null;
+  positive_share: number | null; min: number | null; max: number | null;
+}
+
+export interface PerpetualReport {
+  symbol: string;
+  convention: string;
+  funding: {
+    available: boolean; reason?: string; n: number; first: string; interval_hours: number | null;
+    gaps: number; last: { ts: string; rate: number }; windows: FundingWindow[];
+    series: { ts: string; rate: number }[];
+  };
+  latest: {
+    ts: string; last: number | null; mark: number | null; index: number | null;
+    premium_mark_vs_index: number | null; open_interest_contracts: number | null;
+    open_interest_value: number | null; volume_24h: number | null;
+  } | null;
+  open_interest_history?: { n: number; note: string };
+  basis: {
+    available: boolean; reason?: string; spot?: string; stale?: boolean;
+    last?: { date: string; basis: number }; mean_90?: number; min_90?: number; max_90?: number;
+  };
+  notes: string[];
+}
+
 export const api = {
   health: () => request<Health>("GET", "/health", undefined, [503]),
   instruments: (q?: string, assetClass?: AssetClass) =>
@@ -1137,6 +1206,10 @@ export const api = {
   optionVolatility: (id: number) => get<VolReport>(`/instruments/${id}/options/volatility`),
   optionChain: (id: number) => get<ChainValuation>(`/instruments/${id}/options/valuation`),
   syncOptions: () => request<Record<string, unknown>>("POST", "/derivatives/tse/sync"),
+  volForecast: (id: number) => get<VolForecast>(`/instruments/${id}/analysis/volatility-forecast`),
+  perpetual: (id: number) => get<PerpetualReport>(`/instruments/${id}/perpetual`),
+  syncPerpetual: (id: number) =>
+    request<Record<string, unknown>>("POST", `/instruments/${id}/perpetual/sync`),
   strategyTemplates: () => get<Record<string, StrategyTemplate>>("/strategies/templates"),
   analyzeStrategy: (id: number, body: StrategyIn) =>
     post<StrategyResult>(`/instruments/${id}/strategies`, body),

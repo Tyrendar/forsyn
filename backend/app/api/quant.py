@@ -2,7 +2,7 @@ import math
 import subprocess
 from dataclasses import asdict
 from functools import lru_cache
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 import pandas as pd
@@ -14,10 +14,11 @@ from app.analysis.technical import annualization, benchmark_frame
 from app.api.marketdata import _instrument
 from app.config import REPO_ROOT
 from app.db import SessionDep
+from app.derivatives import perpetuals
 from app.marketdata import registry
 from app.marketdata.series import adjustment_mode, load_series
 from app.marketdata.types import Timeframe
-from app.models import BacktestRun
+from app.models import BacktestRun, Instrument, InstrumentType
 from app.quant import backtest as bt
 from app.quant import stats as qs
 from app.quant.presets import constraints_for, cost_preset
@@ -112,6 +113,7 @@ class BacktestIn(BaseModel):
     allow_short: bool = False  # honoured only where the instrument permits shorting
     adjusted: bool = True
     walk_forward: bool = True
+    funding_source: Literal["auto", "constant"] = "auto"  # auto: stored history where it exists
 
 
 def _validate_params(strategy: str, params: dict) -> dict:
@@ -158,8 +160,19 @@ def create_backtest(body: BacktestIn, session: SessionDep) -> dict:
             422, f"need at least 100 stored {body.timeframe.value} bars, have {len(df)}"
         )
     ppy = annualization(ls, df)
+    fund_note = None
+    if body.funding_source == "auto" and inst.instrument_type == InstrumentType.PERPETUAL:
+        f = perpetuals.funding_frame(session, inst)
+        if not f.empty:
+            df = df.assign(funding=perpetuals.per_bar_funding(f, df.index))
+            covered = float(df["funding"].notna().mean())
+            fund_note = (
+                f"Funding: settled history ({len(f)} payments, {f.index[0]:%Y-%m-%d} to "
+                f"{f.index[-1]:%Y-%m-%d}) on {covered:.0%} of bars; the constant assumption "
+                f"({costs.funding_bps_per_day:g} bps/day) elsewhere."
+            )
     res = bt.run_backtest(df, body.strategy, params, costs, cons, ppy, body.walk_forward)
-    notes = [cost_note, *cons_notes, *ls.notes]
+    notes = [cost_note, *([fund_note] if fund_note else []), *cons_notes, *ls.notes]
     if ls.freshness in ("stale", "unknown"):
         notes.append(f"Data freshness: {ls.freshness}.")
     if inst.quote_currency == "IRR":
@@ -283,6 +296,79 @@ def quant_stats(instrument_id: int, timeframe: Timeframe, session: SessionDep) -
             "warnings": warnings,
         }
     )
+
+
+FORECAST_TTL_S = 600
+_forecast_cache: dict[tuple, tuple[float, dict]] = {}
+
+
+def _option_horizons(session, inst, ppy: float | None) -> list[dict]:
+    """Expiries of this underlying's live options with their ATM IV (quality-filtered smile)."""
+    from app.derivatives import volatility as dv
+
+    has = session.scalar(
+        select(Instrument.id)
+        .where(
+            Instrument.underlying_id == inst.id, Instrument.instrument_type == InstrumentType.OPTION
+        )
+        .limit(1)
+    )
+    if not has or not ppy:
+        return []
+    rep = dv.report(session, inst)
+    return [
+        {"expiry": e["expiry"], "days": max(1, round(e["T_years"] * ppy)),  # sessions to expiry
+         "atm_iv": e["smile"].get("atm_iv")}
+        for e in rep["expiries"]
+    ]  # fmt: skip
+
+
+@router.get(
+    "/instruments/{instrument_id}/analysis/volatility-forecast", response_model=dict[str, Any]
+)
+def volatility_forecast(instrument_id: int, session: SessionDep) -> dict:
+    """Out-of-sample comparison of EWMA, GARCH, GJR, EGARCH and HAR on daily returns, and a
+    forecast term structure (matched to option expiries when the instrument has options)."""
+    import time
+
+    from app.analysis.markets import rules_for
+    from app.quant import volforecast as vf
+
+    inst = _instrument(session, instrument_id)
+    ls = load_series(session, inst, Timeframe.D1, adjusted=_adjust(inst, Timeframe.D1, True))
+    df = ls.frame()
+    key = (inst.id, str(df.index[-1]) if len(df) else None, len(df))
+    hit = _forecast_cache.get(key)
+    if hit and time.monotonic() - hit[0] < FORECAST_TTL_S:
+        return hit[1]
+    ppy = annualization(ls, df)
+    limits = rules_for(inst).price_limits.startswith("daily price limits")
+    ev = vf.evaluate(df, price_limits=limits)
+    opts = _option_horizons(session, inst, ppy)
+    horizons = sorted({1, 5, 21, 63, *(o["days"] for o in opts)})
+    ts = vf.term_structure(df, horizons, ppy, price_limits=limits)
+    pref = ev.get("preferred", "ewma")
+    compare = []
+    if ts.get("available"):
+        by_days = {h["days"]: h for h in ts["horizons"]}
+        for o in opts:
+            f = by_days[o["days"]].get(pref) or by_days[o["days"]]["ewma"]
+            fa = f["sigma_annual"]
+            gap = o["atm_iv"] - fa if o["atm_iv"] is not None and fa else None
+            compare.append(o | {"forecast_annual": fa, "iv_minus_forecast": gap})
+    out = jsonable({
+        "instrument_id": inst.id, "symbol": inst.symbol, "bars": len(df), "adjusted": ls.adjusted,
+        "periods_per_year": ppy, "price_limits": limits, "evaluation": ev, "term_structure": ts,
+        "options": compare,
+        "notes": [
+            "Forecasts are statistical estimates of variance, not trade signals.",
+            "A model replaces EWMA only when it is significantly better out of sample "
+            "(Diebold-Mariano on QLIKE, p < 0.05).",
+            "ATM IV minus forecast is descriptive: IV also prices risk premia and events.",
+        ],
+    })  # fmt: skip
+    _forecast_cache[key] = (time.monotonic(), out)
+    return out
 
 
 class CorrelationIn(BaseModel):
