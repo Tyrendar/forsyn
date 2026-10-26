@@ -2608,7 +2608,7 @@ No minimum or maximum order size is published, so only whole contracts are enfor
 - **Backtest funding:** settlements are charged on the bar's notional at the open; intrabar
   position changes are not split.
 
-**Next: Q-7, portfolio construction and risk.** Acceptance criteria:
+**Q-7 acceptance criteria (as set after Q-6):**
 - **Portfolio inputs:** aligned returns across venues and calendars (no forward-filled prices
   counted as returns), FX conversion to one currency, data breaks excluded as in Q-6.
 - **Construction** (long-only by default; constraints are explicit):
@@ -2623,6 +2623,145 @@ No minimum or maximum order size is published, so only whole contracts are enfor
 - **Risk gate:** portfolio-level checks (concentration, VaR/ES limits, option Greeks) feeding
   the existing trade-plan risk gate, with limits set by the user (never assumed).
 - An API, a UI page, tests (including known analytic portfolios) and real-data runs.
+
+### Q-7: Portfolio construction and risk (2026-10-26)
+
+**Built** (`app/portfolio/`)
+- `data.py`: returns on each asset's own bars (never forward-filled into a return).
+  - **Currency:** converted at the last FX fixing on or before each date, via EUR/USD (Yahoo)
+    or USD/IRR (TGJU reference) and crosses through USD; USDT and USDC are treated as USD.
+    Any other pair is refused.
+  - **Data breaks:** TSE/IFB returns beyond 20% are excluded.
+  - **Alignment:** by each instrument's own session (calendar, else exchange, else venue).
+    Daily only when all assets share one session, otherwise weekly. Minimum 100 daily or 52
+    weekly common returns.
+- `construct.py`:
+  - **Covariance:** Ledoit-Wolf shrinkage toward a scaled identity, intensity reported.
+  - **Methods:** equal, inverse volatility, minimum variance, equal risk contribution, and
+    mean-variance (only with the user's risk aversion). Long-only, fully invested, optional
+    cap; an infeasible cap is refused.
+  - **Diagnostics:** risk contributions.
+  - **Out-of-sample backtest:** rolling re-estimation, weight drift, per-asset per-side costs
+    and sales tax from the venue presets. Reports turnover, costs, return, volatility,
+    Sharpe and drawdown; a failed rebalance keeps the previous weights and is counted.
+- `risk.py`:
+  - **VaR/ES:** historical, parametric (normal) and filtered historical (EWMA-standardized).
+  - **Backtests:** Kupiec unconditional coverage, Christoffersen independence and conditional
+    coverage.
+  - **Stress:** worst non-overlapping windows at 1/4/13 periods; three dated episodes (GFC,
+    COVID crash, FTX), evaluated only when the data covers them.
+  - **Minimum samples:** 30 returns (60 for FHS); shorter samples are reported unavailable.
+- `holdings.py`:
+  - **Positions:** quantities, options included. Assets are marked at their last close;
+    options at their quote midpoint (else model value), with their Q-2/Q-4 model and
+    midpoint IV, each repriced from its own reference spot.
+  - **Exposure:** values in the base currency, delta exposure, concentration by underlying
+    (|net| share across names).
+  - **Historical full repricing:** factors are local returns plus FX log returns; options are
+    repriced one period closer to expiry at unchanged volatility. Reports VaR/ES, worst
+    periods, the theta effect, episodes, and user shocks (per instrument, a shock on an
+    option moves its underlying; option volatility; FX).
+- **Risk gate:** optional `max_portfolio_var_pct`, `max_portfolio_es_pct` and
+  `max_concentration_pct`, for the paper book in the plan's currency plus the new plan.
+  - When none is set: one passing "portfolio limits" warning.
+  - When set: an unmeasurable portfolio is vetoed. No limit is assumed.
+- **API:** `POST /api/portfolio/construct`, `POST /api/portfolio/holdings`.
+- **UI:** a Portfolio page (instrument picker, weights with risk shares, episodes,
+  out-of-sample table with VaR/ES and backtests, holdings risk with shocks); the three limits
+  on the Risk page.
+
+**Real data (dev DB, 2026-10-26)**
+- **US/EU: AAPL, SPY, SAP.DE, GC=F, EUR/USD** (weekly, 1,189 weeks from 2003; different
+  sessions):
+  - out of sample (2-year window, 4-week rebalance): equal weight 12.9% a year, 14.2% vol,
+    Sharpe 0.93; risk parity 9.5% / 11.5% / 0.85; minimum variance 4.1% / 8.9% / 0.50;
+  - mean-variance (risk aversion 5): 14.9% / 21.9%, with 24% turnover per rebalance and 2.5%
+    total costs;
+  - weekly historical 99% VaR: 16-24 exceptions vs 9.8 expected; Kupiec rejects every method
+    except risk parity (p 0.07).
+- **TSE: خودرو, فولاد, وبملت, تاصیکو** (daily, 1,252 days in IRR; 16 data breaks excluded):
+  - every risk-based method beat equal weight out of sample: minimum variance 38.3% a year
+    (Sharpe 1.29) vs equal 32.0% (1.12);
+  - TSE costs are heavy: minimum variance paid 6.7% and mean-variance 15.5% in cumulative
+    costs;
+  - daily VaR backtests pass (Kupiec p 0.38-0.59).
+- **AAPL + SPY + GC=F (through the UI):**
+  - 1,360 weeks from 2000; at equal weights AAPL carries 61% of the risk, and minimum
+    variance drops it;
+  - GFC: -18.3% (equal) vs -10.5% (minimum variance); COVID crash: -15.7% vs -11.9%;
+  - VaR backtests reject (20-25 exceptions vs 11.5).
+- **Mixed USD (AAPL, خودرو, BTC, XAU reference):** only 118 common weeks (BTC since 2024).
+  The window adapts to 59; FHS VaR and the backtests are reported unavailable instead of
+  computed on too little data.
+- **Holdings, TSE book** (وبملت 100k shares, 100 short calls and 50 long puts on it, خودرو
+  100k):
+  - daily over 3,234 days: 99% one-day VaR 4.9M IRR (2.3% of value), ES 5.9M;
+  - COVID episode +9.9M (TSE rallied then);
+  - a -10% shock to وبملت costs 5.6M, against 14.7M on the stock alone.
+- **Holdings, mixed USD book:** weekly, VaR $985 (10% of value); BTC is 82% of exposure.
+- **Fixed after real data:**
+  - alignment keyed by the venue: AAPL vs SAP.DE aligned daily across New York and
+    Frankfurt; now per instrument session;
+  - FHS VaR crashed on 14 out-of-sample weeks; the window now adapts, and VaR methods refuse
+    short samples;
+  - options were repriced from the underlying's daily close instead of their quote
+    snapshot's spot, so a straddle behaved directionally;
+  - the concentration denominator used gross leg exposure, so shares summed to 32% for a
+    hedged book.
+
+**Tests (executed 2026-10-26)**
+- Backend: 492 passed, 5 skipped, on SQLite and on PostgreSQL (sequential runs); ruff clean.
+  The first full run had one failure: Q-6's funding API test assumed the clock of the day
+  it was written. Its fake feed now ends at the current settlement.
+- Frontend: 47 passed; `tsc` clean; build OK.
+- New in `tests/test_portfolio.py` (9 tests):
+  - Ledoit-Wolf (PSD, more shrinkage with fewer observations);
+  - minimum variance ~ 1/sigma^2 and the two-asset closed form;
+  - exactly equal risk contributions; inverse volatility; caps and infeasible caps;
+  - mean-variance refused without risk aversion and tilting to the higher mean;
+  - the out-of-sample backtest charges costs and trades drift back;
+  - parametric VaR/ES vs closed form; historical on a known sample; FHS reacting to
+    volatility;
+  - Kupiec passing on iid data and rejecting under planted volatility clustering;
+  - worst windows and episodes;
+  - aligned returns: EUR asset converted to USD, data break excluded, weekly across
+    sessions, missing FX refused;
+  - holdings: full repricing shows straddle convexity (+20% and -20% both gain); theta;
+    volatility shock;
+  - gate: warning only without limits, veto on concentration, VaR checked;
+  - the API.
+- Frontend (1 new test): the Portfolio page picks instruments, sends no risk aversion unless
+  given, shows weights, out-of-sample backtests, episodes and holdings VaR.
+
+**Limitations**
+- **Return model:** historical and normal VaR are one period, and volatility is unchanged in
+  repricing (no smile or volatility-of-volatility scenarios).
+- **Coverage:** mixed portfolios are limited by the shortest history (BTC on KuCoin from
+  2024), and weekly alignment cuts samples by five.
+- **FX:** only EUR/USD and USD/IRR; the TGJU rate is a reference, not executable. USDT = USD
+  is assumed.
+- **Costs and margin:** per-side preset costs (no market impact); short options and margin
+  are not modelled.
+- **Not checked:** liquidity at the portfolio level and correlation breakdowns beyond the
+  dated episodes.
+- **Data quality:** the TSE data-break rule here is the Q-6 one. A separate session's broader
+  fix (TSETMC adjustment fetch, rule applied to all statistics) is on branch
+  `claude/heuristic-lederberg-d2267e`, not merged.
+
+**Next: Q-8, statistics, integration and the final feature matrix.** Acceptance criteria:
+- **Time-series statistics:** ADF and KPSS stationarity, structural breaks (CUSUM /
+  Bai-Perron style with statsmodels); ARIMA baselines with out-of-sample comparison against
+  a random walk.
+- **Relative value:** Engle-Granger and Johansen cointegration on pairs and baskets, with
+  half-life, all with multiple-testing caveats.
+- **Experiment tracking:** each analysis run (backtest, volatility comparison, portfolio
+  construction) stored with inputs, data range, code version and results, listable and
+  reproducible.
+- **Quant analyst integration:** compact evidence lines for portfolio and statistics results,
+  within the evidence budget, checked by the existing claim validation.
+- Hardening: an end-to-end run on real data across modules; README and PROJECT_STATUS
+  final; the feature matrix (implemented and tested / partial / data-blocked / not
+  applicable) for the whole quant upgrade.
 
 ## Next step
 

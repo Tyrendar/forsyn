@@ -15,6 +15,9 @@ const FIELDS: { key: NumKey; label: string; hint: string }[] = [
   { key: "max_adv_pct", label: "Max % of 20-day avg traded value", hint: "Liquidity cap per position." },
   { key: "entry_valid_bars", label: "Entry valid for (sessions)", hint: "Cancel if not filled. Optional." },
   { key: "max_holding_bars", label: "Max holding (sessions)", hint: "Time-based exit. Optional." },
+  { key: "max_portfolio_var_pct", label: "Max portfolio VaR (% of capital)", hint: "99%, one period, paper book + new plan. Optional." },
+  { key: "max_portfolio_es_pct", label: "Max portfolio ES (% of capital)", hint: "99% expected shortfall. Optional." },
+  { key: "max_concentration_pct", label: "Max single-name share (%)", hint: "Net delta exposure of one underlying, share of all names. Optional." },
 ];
 
 const toText = (c: Record<string, number>) =>

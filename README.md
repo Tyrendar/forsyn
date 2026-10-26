@@ -336,7 +336,7 @@ parameters are fixed in advance and never fitted to the data being evaluated.
 The quantitative engine is being extended to derivatives in milestones (see
 [PROJECT_STATUS.md](PROJECT_STATUS.md)). Q-1 added the inputs, Q-2 the pricing core, Q-3
 volatility analytics, Q-4 alternative pricing models, Q-5 option strategies, Q-6 volatility
-forecasting and perpetual funding.
+forecasting and perpetual funding, Q-7 portfolio construction and risk.
 
 - **TSE/IFB options:** `POST /api/derivatives/tse/sync` stores option contracts from TSETMC's
   option market watch. Each is linked to its underlying by the exchange's instrument code,
@@ -497,6 +497,26 @@ Backtests of a perpetual use the stored funding history on the bars it covers in
 constant assumption (`funding_source`: `auto` or `constant`).
 
 API: `POST /api/instruments/{id}/perpetual/sync`, `GET /api/instruments/{id}/perpetual`.
+
+**Portfolio (Q-7).** The **Portfolio** page has two parts.
+- **Construct a portfolio:** pick 2-30 instruments and a base currency (USD, EUR or IRR).
+  - **Inputs:** returns are computed per asset on its own bars and converted at the last FX
+    fixing (EUR/USD; USD/IRR is a TGJU reference rate; USDT = USD). TSE data breaks are
+    excluded. Weekly returns are used when calendars differ.
+  - **Methods:** equal weight, inverse volatility, minimum variance, risk parity and
+    mean-variance, on a Ledoit-Wolf covariance. Mean-variance runs only with your risk
+    aversion; none is assumed.
+  - **Comparison:** all methods are compared out of sample with drift and venue costs.
+  - **Risk:** historical, parametric and filtered-historical VaR/ES with Kupiec and
+    Christoffersen backtests, worst windows and named episodes.
+- **Holdings risk:** your positions (options included) plus open paper positions.
+  - **Valuation:** value, delta exposure and concentration by underlying.
+  - **Risk:** VaR/ES by historical full repricing (options repriced with their own model and
+    IV), named episodes, and your own shocks (per instrument, option volatility, FX).
+- **Risk page (optional limits):** maximum portfolio VaR, maximum ES and maximum single-name
+  share. When set, the trade-plan risk gate checks the paper book plus the new plan against
+  them; a portfolio it cannot measure is then vetoed.
+- **API:** `POST /api/portfolio/construct`, `POST /api/portfolio/holdings`.
 
 ## AI providers (LLM infrastructure)
 

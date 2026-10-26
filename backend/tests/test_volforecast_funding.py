@@ -118,9 +118,9 @@ def perp(session):
     return {"perp": p, "spot": s}
 
 
-def fake_kucoin(rate=1e-4, days=120, fail=()):
+def fake_kucoin(rate=1e-4, days=120, fail=(), last=datetime(2026, 10, 25, 16, 0, tzinfo=UTC)):
     """Settlements every 8h up to NOW, newest first in pages of 100; daily candles."""
-    t_last = int(datetime(2026, 10, 25, 16, 0, tzinfo=UTC).timestamp() * 1000)
+    t_last = int(last.timestamp() * 1000)
     points = [t_last - i * 8 * 3_600_000 for i in range(days * 3)]
     calls = []
 
@@ -222,7 +222,10 @@ def _bars(session, inst, n=700):
 
 
 def test_api_and_evidence(client, session, perp, seeded) -> None:
-    app.dependency_overrides[kucoin_fetch] = lambda: fake_kucoin()
+    # the API syncs back from the real clock: end the fake feed at the last 8h settlement
+    now = datetime.now(UTC)
+    last = now.replace(hour=now.hour // 8 * 8, minute=0, second=0, microsecond=0)
+    app.dependency_overrides[kucoin_fetch] = lambda: fake_kucoin(last=last)
     pid = perp["perp"].id
     sync = client.post(f"/api/instruments/{pid}/perpetual/sync", params={"days": 30}).json()
     assert sync["funding"]["stored"] == 90

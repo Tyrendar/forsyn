@@ -31,6 +31,17 @@ class RiskSettings(BaseModel):
     allow_short: bool = False
     entry_valid_bars: int | None = Field(None, ge=1, le=60, description="cancel if not filled")
     max_holding_bars: int | None = Field(None, ge=1, le=500, description="time-based exit")
+    # Optional portfolio limits (paper positions in the plan's currency plus the new plan):
+    # checked only when set; once set, a portfolio that cannot be measured is vetoed.
+    max_portfolio_var_pct: float | None = Field(
+        None, gt=0, le=100, description="99% one-period historical VaR, % of capital"
+    )
+    max_portfolio_es_pct: float | None = Field(
+        None, gt=0, le=100, description="99% one-period expected shortfall, % of capital"
+    )
+    max_concentration_pct: float | None = Field(
+        None, gt=0, le=100, description="largest name's share of net exposure across names, %"
+    )
 
     @field_validator("capital")
     @classmethod

@@ -743,6 +743,9 @@ export interface RiskSettings {
   allow_short: boolean;
   entry_valid_bars: number | null;
   max_holding_bars: number | null;
+  max_portfolio_var_pct?: number | null;
+  max_portfolio_es_pct?: number | null;
+  max_concentration_pct?: number | null;
 }
 
 export interface PlanLevel { price: number; method: string }
@@ -1120,6 +1123,51 @@ export interface PerpetualReport {
   notes: string[];
 }
 
+type Maybe<T> = { available: true } & T | { available: false; reason: string };
+
+export interface VarBacktest {
+  available: boolean; reason?: string; exceptions: number; expected: number;
+  kupiec: { lr: number; p: number }; christoffersen_independence: { lr: number; p: number };
+}
+
+export interface OosMethod {
+  available: boolean; reason?: string; annual_return?: number | null; volatility?: number;
+  sharpe?: number | null; max_drawdown?: number; avg_turnover?: number; costs_paid?: number;
+  risk?: {
+    var_es: Record<string, Maybe<{ var: number; es: number }>>;
+    backtests: Record<string, VarBacktest>;
+    worst: { periods: number; start: string; end: string; return: number }[];
+  };
+}
+
+export interface ConstructResult {
+  base_currency: string; frequency: string; periods: number; first: string; last: string;
+  level: number;
+  assets: { symbol: string; fx: string[]; excluded_breaks: string[] }[];
+  full_sample: Record<string, {
+    available: boolean; reason?: string; weights?: Record<string, number>;
+    risk_contributions?: Record<string, number>; volatility?: number; shrinkage?: number;
+    episodes?: { episode: string; window: string[]; covered: boolean; portfolio?: number }[];
+  }>;
+  out_of_sample: { available: false; reason: string }
+    | { window: number; rebalance: number; start: string; methods: Record<string, OosMethod> };
+  notes: string[];
+}
+
+export interface HoldingsResult {
+  base: string; level: number; total_value: number; gross_delta_exposure: number;
+  holdings: { id: number; symbol: string; qty: number; price: number; price_basis: string; currency: string;
+              value: number; delta_exposure: number; model: string | null; sigma: number | null }[];
+  concentration: { factor: string; net_exposure: number; share_of_gross: number | null }[];
+  scenarios: { available: false; reason: string } | {
+    available: true; frequency: string; periods: number; var: number; es: number;
+    var_pct_of_value: number | null; method: string; worst: { date: string; pnl: number }[];
+  };
+  episodes: { episode: string; covered: boolean; pnl?: number }[];
+  user_shock?: { total: number; positions: { symbol: string; pnl: number }[] };
+  fx: string[];
+}
+
 export const api = {
   health: () => request<Health>("GET", "/health", undefined, [503]),
   instruments: (q?: string, assetClass?: AssetClass) =>
@@ -1210,6 +1258,8 @@ export const api = {
   perpetual: (id: number) => get<PerpetualReport>(`/instruments/${id}/perpetual`),
   syncPerpetual: (id: number) =>
     request<Record<string, unknown>>("POST", `/instruments/${id}/perpetual/sync`),
+  portfolioConstruct: (body: Record<string, unknown>) => post<ConstructResult>("/portfolio/construct", body),
+  portfolioHoldings: (body: Record<string, unknown>) => post<HoldingsResult>("/portfolio/holdings", body),
   strategyTemplates: () => get<Record<string, StrategyTemplate>>("/strategies/templates"),
   analyzeStrategy: (id: number, body: StrategyIn) =>
     post<StrategyResult>(`/instruments/${id}/strategies`, body),

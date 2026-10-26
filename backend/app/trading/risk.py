@@ -8,7 +8,7 @@ from datetime import UTC, datetime
 
 from sqlalchemy.orm import Session
 
-from app.models import AssetClass, Instrument
+from app.models import AssetClass, Instrument, PaperPosition
 from app.quant.presets import constraints_for
 from app.trading.planner import leveraged, market_view, unit_economics, venue_kind
 from app.trading.settings import RiskSettings, missing_settings
@@ -33,6 +33,54 @@ class Gate:
             "checks": self.checks,
             "evaluated_at": datetime.now(UTC).isoformat(),
         }
+
+
+ACTIVE = ("pending", "open")
+
+
+def _portfolio_checks(db: Session, g: Gate, inst: Instrument, qty: float, s: RiskSettings,
+                      cap: float, ccy: str) -> None:  # fmt: skip
+    """Portfolio VaR/ES and concentration of the paper book plus this plan (user limits only)."""
+    limits = (s.max_portfolio_var_pct, s.max_portfolio_es_pct, s.max_concentration_pct)
+    if all(x is None for x in limits):
+        g.add("portfolio limits", True, "No portfolio VaR/ES/concentration limits set "
+              "(optional; set them on the Risk page).", "warn")  # fmt: skip
+        return
+    from app.portfolio import holdings
+    from app.portfolio.data import PortfolioError
+
+    book = [{"instrument_id": p.instrument_id,
+             "qty": p.quantity * (1 if p.direction == "long" else -1)}
+            for p in db.query(PaperPosition).filter(PaperPosition.status.in_(ACTIVE),
+                                                    PaperPosition.currency == ccy)]  # fmt: skip
+    book.append({"instrument_id": inst.id, "qty": qty})
+    try:
+        r = holdings.analyze(db, book, ccy, level=0.99)
+    except PortfolioError as exc:
+        g.add("portfolio risk measurable", False, f"Cannot measure the portfolio: {exc}.")
+        return
+    sc = r["scenarios"]
+    if (s.max_portfolio_var_pct or s.max_portfolio_es_pct) and not sc["available"]:
+        g.add("portfolio risk measurable", False, f"Cannot measure VaR/ES: {sc['reason']}.")
+    checks = (
+        ("portfolio VaR", "var", s.max_portfolio_var_pct),
+        ("portfolio expected shortfall", "es", s.max_portfolio_es_pct),
+    )
+    for name, key, lim in checks:
+        if lim is None or not sc["available"]:
+            continue
+        budget = cap * lim / 100
+        period = "week" if sc["frequency"] == "weekly" else "day"
+        g.add(name, sc[key] <= budget * (1 + EPS) + EPS,
+              f"99% one-{period} {key.upper()} {sc[key]:,.2f} vs limit {budget:,.2f} {ccy} "
+              f"({len(book)} positions, historical full repricing over {sc['periods']} "
+              "periods).")  # fmt: skip
+    if s.max_concentration_pct is not None:
+        top = r["concentration"][0]
+        share = (top["share_of_gross"] or 0) * 100
+        g.add("concentration", share <= s.max_concentration_pct + EPS,
+              f"Largest name {top['factor']}: {share:.1f}% of exposure across names vs limit "
+              f"{s.max_concentration_pct}%.")  # fmt: skip
 
 
 def evaluate(db: Session, inst: Instrument, plan: dict, s: RiskSettings,
@@ -157,6 +205,7 @@ def evaluate(db: Session, inst: Instrument, plan: dict, s: RiskSettings,
         g.add("liquidity", notional <= limit * (1 + EPS) + EPS,
               f"Notional {notional:,.2f} vs limit {limit:,.2f} {ccy} ({s.max_adv_pct}% of the "
               f"20-day average traded value {mv['adv']:,.2f}).")  # fmt: skip
+    _portfolio_checks(db, g, inst, qty * (1 if plan["direction"] == "long" else -1), s, cap, ccy)
     if s.entry_valid_bars is None or s.max_holding_bars is None:
         g.add("exit timing configured", False,
               "entry_valid_bars / max_holding_bars not set: no time-based cancellation or exit.",
