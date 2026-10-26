@@ -2907,6 +2907,5 @@ Q-8) are complete. Possible follow-ups:
 - confirm the TSE option exercise style and settlement against the exchange specification;
 - add a second LLM provider key (e.g. Mistral) for model diversity on the board;
 - connect a fundamentals or news source;
-- push the Q-1 to Q-8 commits to the remote (not pushed since the README update).
 
 Live order execution stays out of scope unless separately approved.
