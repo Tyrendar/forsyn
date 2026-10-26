@@ -42,6 +42,22 @@ export function QuantPanel({ q }: { q: QuantStats }) {
           </div>
         </div>
       )}
+      {!!q.data_breaks?.excluded.length && (
+        <details className="text-xs text-muted-foreground">
+          <summary>
+            Excluded data breaks ({q.data_breaks.excluded.length}):{" "}
+            {q.data_breaks.excluded.map((e) => e.date.slice(0, 10)).join(", ")}
+          </summary>
+          <p className="mt-1">{q.data_breaks.rule}</p>
+          <ul className="num mt-1">
+            {q.data_breaks.excluded.map((e) => (
+              <li key={e.date}>
+                {e.date.slice(0, 10)} log return {pct(e.log_return)}
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
     </Card>
   );
 }

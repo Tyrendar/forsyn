@@ -19,6 +19,36 @@ def log_returns(close: pd.Series) -> pd.Series:
     return np.log(close / close.shift(1)).dropna()
 
 
+LIMIT_JUMP = 0.20  # |log return| wider than any TSE/IFB daily band (about ±3-10%)
+BREAK_RULE = (
+    f"Price-limited market: close-to-close moves beyond ±{LIMIT_JUMP:.0%} (log) cannot come from "
+    "one session, so they are treated as data breaks (an unadjusted corporate action, a "
+    "reopening after a halt, or an error): excluded from return statistics, and earlier prices "
+    "are rescaled in memory so the break adds no gain or loss. Stored bars are unchanged."
+)
+
+
+def neutralize_breaks(df: pd.DataFrame) -> tuple[pd.DataFrame, pd.Series]:
+    """(copy with OHLC before each break rescaled so that session's close-to-close return is 0,
+    the excluded log returns indexed by session). Volume and turnover are untouched."""
+    lr = np.log(df["close"] / df["close"].shift(1))
+    bad = lr[lr.abs() > LIMIT_JUMP]
+    if bad.empty:
+        return df, bad
+    later = pd.Series(0.0, index=df.index)
+    later[bad.index] = bad
+    # Factor per bar: exp(sum of break log returns strictly after it).
+    factor = np.exp(later[::-1].cumsum()[::-1].shift(-1, fill_value=0.0))
+    out = df.copy()
+    cols = [c for c in ("open", "high", "low", "close") if c in out]
+    out[cols] = out[cols].mul(factor, axis=0)
+    return out, bad
+
+
+def break_list(bad: pd.Series) -> list[dict]:
+    return [{"date": t.isoformat(), "log_return": float(v)} for t, v in bad.items()]
+
+
 @dataclass
 class Distribution:
     n: int

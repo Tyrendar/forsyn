@@ -19,7 +19,7 @@ import pandas as pd
 from sqlalchemy import select
 from sqlalchemy.orm import Session, joinedload
 
-from app.analysis.markets import rules_for
+from app.analysis.markets import has_price_limits
 from app.analysis.technical import annualization
 from app.marketdata import registry
 from app.marketdata.series import adjustment_mode, load_series
@@ -110,7 +110,7 @@ def asset_returns(session: Session, inst: Instrument, base: str) -> tuple[pd.Ser
     if len(closes) < 2:
         raise PortfolioError(f"{inst.symbol}: fewer than two daily bars stored")
     local = np.log(closes / closes.shift(1)).dropna()
-    limits = rules_for(inst).price_limits.startswith("daily price limits")
+    limits = has_price_limits(inst)
     breaks = local.index[local.abs() > LIMIT_JUMP / 100] if limits else local.index[:0]
     fx, notes = fx_rate(session, inst.quote_currency or base, base)
     if fx is not None:

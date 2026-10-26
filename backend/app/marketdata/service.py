@@ -1,6 +1,7 @@
 """Instrument sync, bar ingestion and freshness reporting."""
 
 import logging
+import math
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime, timedelta
 
@@ -12,6 +13,7 @@ from sqlalchemy.orm import Session
 from app.marketdata import quality
 from app.marketdata.types import (
     AdapterError,
+    CorporateActionSpec,
     InstrumentSpec,
     MarketDataAdapter,
     RawBar,
@@ -186,10 +188,42 @@ def refresh_bars(
     return report
 
 
+def _chain(pairs: list[tuple[float | None, float | None]]) -> tuple[float | None, float | None]:
+    """Compose same-day before -> after steps: start where no other step ends, then apply
+    every step's ratio."""
+    if any(b is None or a is None or b == 0 for b, a in pairs):
+        return pairs[0]
+    afters = {a for _, a in pairs}
+    start = next((b for b, _ in pairs if b not in afters), pairs[0][0])
+    return start, start * math.prod(a / b for b, a in pairs)
+
+
+def merge_same_day(actions: list[CorporateActionSpec]) -> list[CorporateActionSpec]:
+    """One record per (kind, ex_date). TSETMC can list two adjustments on one day (وبملت
+    2010-07-25: 1663 -> 1422 -> 1345); upserting both in one statement fails on PostgreSQL."""
+    groups: dict[tuple, list[CorporateActionSpec]] = {}
+    for a in actions:
+        groups.setdefault((a.kind, a.ex_date), []).append(a)
+    out = []
+    for (kind, ex), g in groups.items():
+        if len(g) == 1:
+            out.append(g[0])
+            continue
+        pb, pa = _chain([(a.price_before, a.price_after) for a in g])
+        sb, sa = _chain([(a.shares_before, a.shares_after) for a in g])
+        amounts = [a.amount for a in g if a.amount is not None]
+        ratios = [a.ratio for a in g if a.ratio is not None]
+        out.append(CorporateActionSpec(
+            kind, ex, pb, pa, sb, sa, sum(amounts) if amounts else None,
+            math.prod(ratios) if ratios else None,
+        ))  # fmt: skip
+    return out
+
+
 def sync_corporate_actions(
     session: Session, instrument: Instrument, adapter: MarketDataAdapter
 ) -> int:
-    actions = adapter.fetch_corporate_actions(instrument.external_id)
+    actions = merge_same_day(adapter.fetch_corporate_actions(instrument.external_id))
     if actions:
         now = datetime.now(UTC)
         rows = [

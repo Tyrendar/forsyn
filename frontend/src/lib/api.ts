@@ -544,6 +544,7 @@ export interface QuantStats {
   tail_risk?: { level: number; var_historical: number | null; es_historical: number | null; var_normal: number | null; n: number; tail_obs: number }[];
   beta?: { benchmark: string | null; beta?: number | null; correlation?: number | null; n?: number; reason?: string };
   distribution?: { n: number; skew: number; excess_kurtosis: number };
+  data_breaks?: { rule: string; excluded: { date: string; log_return: number }[] } | null;
   warnings: string[];
 }
 

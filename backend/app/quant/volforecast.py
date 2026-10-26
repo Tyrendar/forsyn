@@ -29,6 +29,7 @@ import pandas as pd
 from arch import arch_model
 from scipy.stats import norm
 
+from app.quant import stats as qs
 from app.quant.volatility import ewma_variance
 
 SPECS = {
@@ -41,7 +42,7 @@ LABELS = {"ewma": "EWMA (lambda 0.94)", "garch": "GARCH(1,1)", "gjr": "GJR-GARCH
 LAMBDA = 0.94
 MIN_FIT = 500  # returns needed for one fit
 MIN_OOS = 100
-LIMIT_JUMP = 20.0  # percent log return: wider than any TSE/IFB daily band
+LIMIT_JUMP = qs.LIMIT_JUMP * 100  # percent log return: the shared data-break rule
 SEED = 7
 
 

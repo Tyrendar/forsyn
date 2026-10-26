@@ -15,6 +15,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.analysis.config import current
+from app.analysis.markets import has_price_limits
 from app.analysis.technical import BENCHMARKS, annualization, technical_report
 from app.marketdata import registry
 from app.marketdata.series import adjustment_mode, load_series
@@ -283,10 +284,9 @@ def _vol_items(pack: EvidencePack, df, ppy, at, inst: Instrument | None = None) 
 
 def _vol_model_items(pack: EvidencePack, df, ppy, at, inst: Instrument | None) -> bool:
     """Out-of-sample model comparison (EWMA, GARCH, GJR, EGARCH, HAR); False when too short."""
-    from app.analysis.markets import rules_for
     from app.quant import volforecast as vf
 
-    limits = bool(inst) and rules_for(inst).price_limits.startswith("daily price limits")
+    limits = bool(inst) and has_price_limits(inst)
     ev = vf.evaluate(df, price_limits=limits)
     if not ev["available"]:
         return False
@@ -365,11 +365,10 @@ _TS_CACHE: dict[tuple, dict] = {}
 
 def _timeseries_items(pack: EvidencePack, df, inst: Instrument, at) -> None:
     """Stationarity, breaks and ARIMA vs random walk (cached per instrument and last bar)."""
-    from app.analysis.markets import rules_for
     from app.quant import timeseries as ts
 
     key = (inst.id, str(df.index[-1]), len(df))
-    limits = rules_for(inst).price_limits.startswith("daily price limits")
+    limits = has_price_limits(inst)
     if key not in _TS_CACHE:
         close, _ = ts.clean_close(df, limits)
         _TS_CACHE.clear()  # one instrument at a time is enough
@@ -1027,7 +1026,22 @@ def quant_pack(session: Session, inst: Instrument) -> EvidencePack:
         _option_items(session, pack, inst)
         return pack
     ppy, at, src = annualization(ls, df), df.index[-1].isoformat(), "calc:stats 1d"
-    r = qs.simple_returns(df["close"])
+    bad = df["close"].iloc[:0]
+    if has_price_limits(inst):  # one rule for every statistic, regime and backtest below
+        df, bad = qs.neutralize_breaks(df)
+    if len(bad):
+        shown = ", ".join(f"{t:%Y-%m-%d} ({v:+.0%})" for t, v in bad.iloc[-12:].items())
+        more = f" and {len(bad) - 12} earlier" if len(bad) > 12 else ""
+        pack.add(
+            "Q",
+            f"Data breaks excluded: {len(bad)} close-to-close log moves beyond "
+            f"±{qs.LIMIT_JUMP:.0%}: {shown}{more}. Statistics, drawdowns and backtests below "
+            "exclude them.",
+            "calc:data-breaks",
+            at,
+        )
+        pack.notes.append(qs.BREAK_RULE)
+    r = qs.simple_returns(df["close"]).drop(bad.index)
     eq = df["close"] / df["close"].iloc[0]
     sh, dd = qs.sharpe(r, ppy), qs.drawdown(eq)
     span = f"{df.index[0].date()} to {df.index[-1].date()}, {len(df)} bars"

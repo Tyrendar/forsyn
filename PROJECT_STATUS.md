@@ -2514,7 +2514,7 @@ No minimum or maximum order size is published, so only whole contracts are enfor
   made GARCH project 214% volatility and EGARCH reach a QLIKE of 214.
   - Fix in the variance models: on price-limited markets, returns beyond 20% are treated as
     data breaks.
-  - Not fixed: the existing risk statistics (drawdown, kurtosis) still include them.
+  - The other statistics were fixed afterwards; see "Q-6 follow-up: TSE data breaks".
 
 **Built**
 - `quant/volforecast.py`:
@@ -2607,6 +2607,64 @@ No minimum or maximum order size is published, so only whole contracts are enfor
   are past payments, not forecasts.
 - **Backtest funding:** settlements are charged on the bar's notional at the open; intrabar
   position changes are not split.
+
+### Q-6 follow-up: TSE data breaks (2026-10-26)
+
+**Source**
+- Adjustments come from TSETMC's reference price (`priceYesterday` vs the previous official
+  close) and are confirmed by `GetPriceAdjustList` and `GetInstrumentShareChange`. An inferred
+  re-basing across untraded sessions is applied only when a stored action explains it.
+- **وبملت was a fetch gap:** TSETMC publishes 19 price adjustments and 12 share changes, but
+  none were stored. Two adjustments on 2010-07-25 made the corporate-action upsert fail on
+  PostgreSQL ("ON CONFLICT ... cannot affect row a second time").
+  - Fix: same-day actions are merged into one chained record (`merge_same_day`).
+  - After a re-sync, 10 of its 13 breaks became explained adjustments.
+- **خودرو's breaks are truly absent at the source:** the stored actions match everything TSETMC
+  publishes (price adjustments end in 2018). Its 12 remaining breaks are pre-2010 events and
+  reopenings after long halts.
+
+**Rule (one rule everywhere)**
+- `qs.neutralize_breaks` applies on price-limited markets (`has_price_limits`): a
+  close-to-close log move beyond ±20% is a data break.
+  - It is excluded from return statistics, VaR/ES and the volatility models.
+  - Earlier prices are rescaled in memory, so drawdowns, regimes and backtests see no gain or
+    loss from it. Stored bars are never changed.
+- Excluded dates are listed:
+  - `analysis/quant` returns `data_breaks` with the rule and the dates, plus a warning; the risk
+    panel shows them;
+  - the evidence pack has a "Data breaks excluded" item;
+  - backtest notes list them.
+
+**Real data (dev DB, "Historical risk & return", daily, adjusted)**
+
+| | وبملت before | after re-sync | after rule | خودرو before | after rule |
+|---|---|---|---|---|---|
+| Breaks excluded | 0 | 0 | 3 | 0 | 12 |
+| Annual return | 1.8% | 45.8% | 47.7% | 19.9% | 19.1% |
+| Volatility | 52.0% | 39.0% | 34.8% | 48.6% | 38.1% |
+| Max drawdown | 96.6% | 58.5% | 46.9% | 88.8% | 79.1% |
+| Excess kurtosis | 157 | 74 | 2.4 | 225 | 3.5 |
+| Worst / best day | -78% / +55% | -34% / +55% | -14% / +17% | -38% / +101% | -18% / +18% |
+| ES 99% | 16.6% | 7.3% | 6.1% | 9.9% | 7.5% |
+
+- خودرو's remaining 79% drawdown (2020-07-27 to 2021-10-31) is real: raw closes fell from
+  7,500 to 1,570 rials with no published action in between.
+
+**Tests (executed 2026-10-26)**
+- `test_data_breaks.py` (synthetic walk with a planted, unadjusted -60% break):
+  - the break is listed and neutralized; the input is unchanged and later bars untouched;
+  - the API, backtest and evidence all exclude it on TSE, and stored bars are unchanged;
+  - crypto keeps the move;
+  - same-day actions are chained, and the sync stores them (the PostgreSQL regression).
+- `quantpanel.test.tsx`: the panel lists the excluded breaks.
+- Backend: 488 passed, 5 skipped on SQLite and on PostgreSQL (`-p no:cacheprovider`). Ruff
+  check is clean. `ruff format --check` flags only `0012_forecast_cache.py`, which was already
+  unformatted on master.
+- Frontend: vitest 48 passed; `tsc -b` clean. The panel was checked in the browser on خودرو.
+- **Merged into master after Q-8 (2026-10-26):** applied as commit 1346f5c on top of
+  Q-7 and Q-8; master's other price-limit checks now use `has_price_limits`.
+  - Backend: 504 passed, 5 skipped on SQLite and on PostgreSQL; ruff clean.
+  - Frontend: 51 passed; `tsc` clean; build OK.
 
 **Q-7 acceptance criteria (as set after Q-6):**
 - **Portfolio inputs:** aligned returns across venues and calendars (no forward-filled prices
@@ -2744,9 +2802,8 @@ No minimum or maximum order size is published, so only whole contracts are enfor
   are not modelled.
 - **Not checked:** liquidity at the portfolio level and correlation breakdowns beyond the
   dated episodes.
-- **Data quality:** the TSE data-break rule here is the Q-6 one. A separate session's broader
-  fix (TSETMC adjustment fetch, rule applied to all statistics) is on branch
-  `claude/heuristic-lederberg-d2267e`, not merged.
+- **Data quality:** the TSE data-break rule is the shared one (see "Q-6 follow-up"): breaks
+  beyond 20% are excluded, and adjustments are fetched from TSETMC with same-day actions merged.
 
 **Q-8 acceptance criteria (as set after Q-7):**
 - **Time-series statistics:** ADF and KPSS stationarity, structural breaks (CUSUM /
@@ -2899,8 +2956,6 @@ All 12 milestones, the technical analyst upgrade and the quantitative engine upg
 Q-8) are complete. Possible follow-ups:
 - set the risk limits on the Risk page (including the optional portfolio VaR/ES and
   concentration limits) so plans can be approved;
-- review and merge `claude/heuristic-lederberg-d2267e`: the TSE data-break fix (adjustment
-  fetch gap, the rule applied to all statistics);
 - option data beyond TSE: Deribit through `FORSYN_MARKETDATA_PROXY`; US options need a
   source you approve;
 - funding on Bitget/Gate; more FX pairs for multi-currency portfolios;

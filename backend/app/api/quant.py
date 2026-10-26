@@ -10,6 +10,7 @@ from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
+from app.analysis.markets import has_price_limits
 from app.analysis.technical import annualization, benchmark_frame
 from app.api.marketdata import _instrument
 from app.config import REPO_ROOT
@@ -160,6 +161,12 @@ def create_backtest(body: BacktestIn, session: SessionDep) -> dict:
             422, f"need at least 100 stored {body.timeframe.value} bars, have {len(df)}"
         )
     ppy = annualization(ls, df)
+    break_note = None
+    if has_price_limits(inst):
+        df, bad = qs.neutralize_breaks(df)
+        if len(bad):
+            dates = ", ".join(f"{t:%Y-%m-%d}" for t in bad.index)
+            break_note = f"{qs.BREAK_RULE} Excluded {len(bad)}: {dates}."
     fund_note = None
     if body.funding_source == "auto" and inst.instrument_type == InstrumentType.PERPETUAL:
         f = perpetuals.funding_frame(session, inst)
@@ -173,6 +180,7 @@ def create_backtest(body: BacktestIn, session: SessionDep) -> dict:
             )
     res = bt.run_backtest(df, body.strategy, params, costs, cons, ppy, body.walk_forward)
     notes = [cost_note, *([fund_note] if fund_note else []), *cons_notes, *ls.notes]
+    notes += [break_note] if break_note else []
     if ls.freshness in ("stale", "unknown"):
         notes.append(f"Data freshness: {ls.freshness}.")
     if inst.quote_currency == "IRR":
@@ -263,7 +271,9 @@ def quant_stats(instrument_id: int, timeframe: Timeframe, session: SessionDep) -
             "warnings": [f"Only {len(df)} bars; need at least 30."],
         }
     ppy = annualization(ls, df)
-    r = qs.simple_returns(df["close"])
+    limits = has_price_limits(inst)
+    df, bad = qs.neutralize_breaks(df) if limits else (df, df["close"].iloc[:0])
+    r = qs.simple_returns(df["close"]).drop(bad.index)
     equity = df["close"] / df["close"].iloc[0]
     bench_df, bench_info = benchmark_frame(session, inst, timeframe)
     beta = None
@@ -271,6 +281,8 @@ def quant_stats(instrument_id: int, timeframe: Timeframe, session: SessionDep) -
         b, rho, n = qs.beta(r, qs.simple_returns(bench_df["close"]))
         beta = {"benchmark": bench_info, "beta": b, "correlation": rho, "n": n}
     warnings = []
+    if len(bad):
+        warnings.append(f"{len(bad)} data break(s) beyond ±{qs.LIMIT_JUMP:.0%} excluded (listed).")
     if not ppy:
         warnings.append("No annualization basis (no calendar or < 1 year): per-bar figures only.")
     if len(r) < 250:
@@ -293,6 +305,9 @@ def quant_stats(instrument_id: int, timeframe: Timeframe, session: SessionDep) -
             "drawdown": asdict(dd),
             "tail_risk": [asdict(qs.tail_risk(r, lv)) for lv in (0.95, 0.99)],
             "beta": beta if beta else {"benchmark": None, "reason": bench_info},
+            "data_breaks": {"rule": qs.BREAK_RULE, "excluded": qs.break_list(bad)}
+            if limits
+            else None,
             "warnings": warnings,
         }
     )

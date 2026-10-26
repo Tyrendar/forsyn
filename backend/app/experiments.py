@@ -19,7 +19,7 @@ import pandas as pd
 from sqlalchemy.orm import Session, joinedload
 
 from app.analysis.findings import plain
-from app.analysis.markets import rules_for
+from app.analysis.markets import has_price_limits
 from app.analysis.technical import annualization
 from app.marketdata import registry
 from app.marketdata.series import adjustment_mode, load_series
@@ -55,7 +55,7 @@ def _frame(session: Session, inst: Instrument, end) -> tuple[pd.DataFrame, float
 
 
 def _limits(inst: Instrument) -> bool:
-    return rules_for(inst).price_limits.startswith("daily price limits")
+    return has_price_limits(inst)
 
 
 def _timeseries(session: Session, p: dict) -> tuple[dict, dict, tuple]:

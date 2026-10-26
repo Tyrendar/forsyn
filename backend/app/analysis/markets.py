@@ -37,6 +37,10 @@ def _pip(inst: Instrument) -> float | None:
     return 0.01 if inst.quote_currency.upper() == "JPY" else 0.0001
 
 
+def has_price_limits(inst: Instrument) -> bool:
+    return rules_for(inst).price_limits.startswith("daily price limits")
+
+
 def rules_for(inst: Instrument) -> MarketRules:
     v = registry.VENUES.get(inst.venue.code)
     kind = v.kind if v else ""
